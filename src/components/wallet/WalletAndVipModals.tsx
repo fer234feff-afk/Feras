@@ -1,0 +1,2264 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  DocumentData,
+  QueryDocumentSnapshot,
+  collection,
+  getDocs,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  startAfter,
+  where,
+} from 'firebase/firestore';
+import {
+  ArrowLeft,
+  Calendar,
+  Check,
+  ChevronLeft,
+  Coins,
+  Crown,
+  Diamond,
+  Eye,
+  FileText,
+  Flame,
+  Gift,
+  HelpCircle,
+  LayoutGrid,
+  Lock,
+  MessageSquare,
+  Receipt,
+  RotateCcw,
+  ShieldCheck,
+  Sparkles,
+  Volume2,
+  VolumeX,
+  Zap,
+} from 'lucide-react';
+import { OperationType, db, handleFirestoreError } from '../../firebase';
+import {
+  buyCoinPack,
+  buyKeepsakeItem,
+  buyStoreItem,
+  claimAllGiftsToWallet,
+  claimDailySubBonus,
+  claimGiftToWallet,
+  ensureStoreCatalogSeeded,
+  equipStoreItem,
+  subscribePlan,
+} from '../../services/firestoreService';
+import {
+  COIN_PACKS,
+  DEFAULT_STORE_ITEMS,
+  GiftRecord,
+  InventoryItem,
+  KEEPSAKE_CATALOG,
+  KEEPSAKE_CATEGORY_TABS,
+  KeepsakeCategory,
+  KeepsakeDefinition,
+  SUBSCRIPTION_PLANS,
+  StoreItem,
+  UserProfile,
+  VIP_BADGE_CATALOG,
+  VIP_LEVELS,
+  WalletData,
+  WalletTransaction,
+  formatNum,
+  formatPublicId,
+  formatTimeAgo,
+  tsMillis,
+  vipChatBubbleStyle,
+  vipColors,
+  vipLevelFor,
+  vipTierPerksFor,
+} from '../../types/app';
+import { KeepsakeArtwork } from '../relations/KeepsakeArtwork';
+import {
+  GoldAvatar,
+  GoldButton,
+  PushSubView,
+  SecondaryButton,
+  SegmentedTabs,
+  VipBadge,
+  VipUsername,
+  useToast,
+  vipWaveMeta,
+} from '../ui/LuxUI';
+
+type TxFilter = 'all' | 'topup' | 'gifts' | 'other';
+
+export const WalletModal: React.FC<{
+  open: boolean;
+  onClose: () => void;
+  profile: UserProfile;
+  wallet: WalletData | null;
+  onOpenSubscription: () => void;
+  onOpenLegal: (kind: 'privacy' | 'terms') => void;
+  onOpenVip?: () => void;
+}> = ({ open, onClose, profile, wallet, onOpenSubscription, onOpenLegal, onOpenVip }) => {
+  const [page, setPage] = useState<'main' | 'transactions' | 'gifts' | 'faq'>('main');
+  const [txFilter, setTxFilter] = useState<TxFilter>('all');
+  const [liveTransactions, setLiveTransactions] = useState<WalletTransaction[]>([]);
+  const [olderTransactions, setOlderTransactions] = useState<WalletTransaction[]>([]);
+  const [hasMoreTx, setHasMoreTx] = useState(false);
+  const [loadingMoreTx, setLoadingMoreTx] = useState(false);
+  const txCursorRef = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
+
+  const [liveGifts, setLiveGifts] = useState<GiftRecord[]>([]);
+  const [olderGifts, setOlderGifts] = useState<GiftRecord[]>([]);
+  const [hasMoreGifts, setHasMoreGifts] = useState(false);
+  const [loadingMoreGifts, setLoadingMoreGifts] = useState(false);
+  const giftsCursorRef = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
+
+  const [buyingId, setBuyingId] = useState<string | null>(null);
+  const [hoveredPackId, setHoveredPackId] = useState<string | null>(null);
+  const [claimingGiftId, setClaimingGiftId] = useState<string | null>(null);
+  const { showToast } = useToast();
+
+  useEffect(() => {
+    if (!open) {
+      setPage('main');
+      setOlderTransactions([]);
+      setOlderGifts([]);
+      setHasMoreTx(false);
+      setHasMoreGifts(false);
+      txCursorRef.current = null;
+      giftsCursorRef.current = null;
+      return;
+    }
+    const giftsQ = query(
+      collection(db, 'gifts'),
+      where('recipientId', '==', profile.id),
+      orderBy('createdAt', 'desc'),
+      limit(25)
+    );
+    const unsubGifts = onSnapshot(
+      giftsQ,
+      (snap) => {
+        setLiveGifts(
+          snap.docs.map((d) => ({ ...(d.data() as Omit<GiftRecord, 'id'>), id: d.id }))
+        );
+        if (!giftsCursorRef.current && snap.docs.length > 0) {
+          giftsCursorRef.current = snap.docs[snap.docs.length - 1];
+          setHasMoreGifts(snap.docs.length === 25);
+        } else if (snap.docs.length < 25) {
+          setHasMoreGifts(false);
+        }
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'gifts')
+    );
+
+    if (page !== 'transactions') {
+      return unsubGifts;
+    }
+
+    const q = query(
+      collection(db, 'transactions'),
+      where('userId', '==', profile.id),
+      orderBy('createdAt', 'desc'),
+      limit(25)
+    );
+    const unsubTx = onSnapshot(
+      q,
+      (snap) => {
+        setLiveTransactions(
+          snap.docs.map((d) => ({ ...(d.data() as Omit<WalletTransaction, 'id'>), id: d.id }))
+        );
+        if (!txCursorRef.current && snap.docs.length > 0) {
+          txCursorRef.current = snap.docs[snap.docs.length - 1];
+          setHasMoreTx(snap.docs.length === 25);
+        } else if (snap.docs.length < 25) {
+          setHasMoreTx(false);
+        }
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'transactions')
+    );
+    return () => {
+      unsubGifts();
+      unsubTx();
+    };
+  }, [open, page, profile.id]);
+
+  const receivedGifts = useMemo(() => {
+    const seen = new Set(liveGifts.map((g) => g.id));
+    return [...liveGifts, ...olderGifts.filter((g) => !seen.has(g.id))];
+  }, [liveGifts, olderGifts]);
+
+  const transactions = useMemo(() => {
+    const seen = new Set(liveTransactions.map((t) => t.id));
+    return [...liveTransactions, ...olderTransactions.filter((t) => !seen.has(t.id))];
+  }, [liveTransactions, olderTransactions]);
+
+  const handleLoadMoreTx = async () => {
+    if (!txCursorRef.current || loadingMoreTx) return;
+    setLoadingMoreTx(true);
+    try {
+      const snap = await getDocs(
+        query(
+          collection(db, 'transactions'),
+          where('userId', '==', profile.id),
+          orderBy('createdAt', 'desc'),
+          startAfter(txCursorRef.current),
+          limit(25)
+        )
+      );
+      const nextPage = snap.docs.map((d) => ({ ...(d.data() as Omit<WalletTransaction, 'id'>), id: d.id }));
+      setOlderTransactions((prev) => {
+        const seen = new Set(prev.map((t) => t.id));
+        return [...prev, ...nextPage.filter((t) => !seen.has(t.id))];
+      });
+      txCursorRef.current = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
+      setHasMoreTx(snap.docs.length === 25);
+    } catch {
+      showToast('تعذر تحميل المزيد من المعاملات.', 'error');
+    } finally {
+      setLoadingMoreTx(false);
+    }
+  };
+
+  const handleLoadMoreGifts = async () => {
+    if (!giftsCursorRef.current || loadingMoreGifts) return;
+    setLoadingMoreGifts(true);
+    try {
+      const snap = await getDocs(
+        query(
+          collection(db, 'gifts'),
+          where('recipientId', '==', profile.id),
+          orderBy('createdAt', 'desc'),
+          startAfter(giftsCursorRef.current),
+          limit(25)
+        )
+      );
+      const nextPage = snap.docs.map((d) => ({ ...(d.data() as Omit<GiftRecord, 'id'>), id: d.id }));
+      setOlderGifts((prev) => {
+        const seen = new Set(prev.map((g) => g.id));
+        return [...prev, ...nextPage.filter((g) => !seen.has(g.id))];
+      });
+      giftsCursorRef.current = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
+      setHasMoreGifts(snap.docs.length === 25);
+    } catch {
+      showToast('تعذر تحميل المزيد من الهدايا.', 'error');
+    } finally {
+      setLoadingMoreGifts(false);
+    }
+  };
+
+  const unclaimedGifts = useMemo(
+    () => receivedGifts.filter((g) => !g.claimed),
+    [receivedGifts]
+  );
+
+  const unclaimedEstimatedCoins = useMemo(
+    () => unclaimedGifts.reduce((acc, g) => acc + Math.max(1, Math.floor((g.coinCost || 0) * 0.7)), 0),
+    [unclaimedGifts]
+  );
+
+  const filteredTx = useMemo(() => {
+    if (txFilter === 'all') return transactions;
+    if (txFilter === 'topup') {
+      return transactions.filter(
+        (t) => t.type === 'topup' || t.type === 'subscription' || t.type === 'daily_bonus'
+      );
+    }
+    if (txFilter === 'gifts') {
+      return transactions.filter((t) => t.type === 'gift_sent' || t.type === 'gift_received');
+    }
+    return transactions.filter(
+      (t) =>
+        t.type === 'store_purchase' ||
+        t.type === 'game_win' ||
+        t.type === 'game_bet' ||
+        t.type === 'daily_checkin' ||
+        t.type === 'relation_reward'
+    );
+  }, [transactions, txFilter]);
+
+  const txStats = useMemo(() => {
+    let incoming = 0;
+    let outgoing = 0;
+    for (const t of transactions) {
+      if (t.amount >= 0) incoming += t.amount;
+      else outgoing += Math.abs(t.amount);
+    }
+    return { incoming, outgoing };
+  }, [transactions]);
+
+  const activeSub = useMemo(() => {
+    if (!wallet || wallet.subscriptionTier === 'none') return null;
+    if ((wallet.subscriptionExpiresAtMs || 0) <= Date.now()) return null;
+    return SUBSCRIPTION_PLANS.find((p) => p.tier === wallet.subscriptionTier) || null;
+  }, [wallet]);
+
+  const vipPoints = profile.vipPoints || 0;
+  const currentVipLevel = vipLevelFor(vipPoints);
+  const nextVipTier = VIP_LEVELS.find((v) => v.level === currentVipLevel + 1) || null;
+  const vipFromPoints = currentVipLevel === 0 ? 0 : VIP_LEVELS[currentVipLevel - 1].totalPoints;
+  const vipProgressPct = nextVipTier
+    ? Math.max(
+        3,
+        Math.min(100, Math.round(((vipPoints - vipFromPoints) / (nextVipTier.totalPoints - vipFromPoints)) * 100))
+      )
+    : 100;
+  const hoveredPack = hoveredPackId
+    ? COIN_PACKS.find((p) => p.productId === hoveredPackId) || null
+    : null;
+  const projectedVipPoints = hoveredPack ? vipPoints + hoveredPack.vipBonus : vipPoints;
+  const projectedVipLevel = vipLevelFor(projectedVipPoints);
+  const projectedVipPct = nextVipTier
+    ? Math.max(
+        vipProgressPct,
+        Math.min(
+          100,
+          Math.round(((projectedVipPoints - vipFromPoints) / (nextVipTier.totalPoints - vipFromPoints)) * 100)
+        )
+      )
+    : 100;
+
+  const handleBuyPack = async (pack: (typeof COIN_PACKS)[number]) => {
+    setBuyingId(pack.productId);
+    try {
+      await buyCoinPack(profile.id, pack);
+      showToast(
+        `تمت إضافة ${formatNum(pack.coins)} عملة تجريبية و+${formatNum(pack.vipBonus)} نقطة VIP!`,
+        'success'
+      );
+    } catch {
+      showToast('تعذر إتمام عملية الشحن.', 'error');
+    } finally {
+      setBuyingId(null);
+    }
+  };
+
+  const handleClaimSingleGift = async (gift: GiftRecord) => {
+    setClaimingGiftId(gift.id);
+    try {
+      const credited = await claimGiftToWallet(gift.id, profile.id);
+      if (credited > 0) {
+        showToast(`تم تحويل +${formatNum(credited)} عملة من هدية ${gift.giftName} إلى رصيدك!`, 'success');
+      }
+    } catch {
+      showToast('تعذر استلام الهدية الآن.', 'error');
+    } finally {
+      setClaimingGiftId(null);
+    }
+  };
+
+  const handleClaimAllGifts = async () => {
+    if (unclaimedGifts.length === 0) return;
+    setClaimingGiftId('all');
+    let totalCredited = 0;
+    try {
+      const ids = unclaimedGifts.map((g) => g.id);
+      for (let i = 0; i < ids.length; i += 25) {
+        totalCredited += await claimAllGiftsToWallet(ids.slice(i, i + 25), profile.id);
+      }
+      if (totalCredited > 0) {
+        showToast(`تم تحويل +${formatNum(totalCredited)} عملة من الهدايا المستلمة إلى محفظتك!`, 'success');
+      }
+    } catch {
+      showToast('تعذر استلام بعض الهدايا، أعد المحاولة.', 'error');
+    } finally {
+      setClaimingGiftId(null);
+    }
+  };
+
+  const title =
+    page === 'transactions'
+      ? 'سجل المعاملات'
+      : page === 'gifts'
+        ? 'صندوق الهدايا الواردة'
+        : page === 'faq'
+          ? 'معلومات الشحن والمحفظة'
+          : 'محفظتي';
+  const subtitle =
+    page === 'transactions'
+      ? `${transactions.length} عملية مسجلة`
+      : page === 'gifts'
+        ? `${unclaimedGifts.length} هدية جاهزة للتحويل إلى رصيد`
+        : page === 'faq'
+          ? 'الشفافية وآلية العمل الحالية'
+          : 'الرصيد، الشحن التجريبي، واستلام عوائد الهدايا';
+
+  return (
+    <PushSubView
+      open={open}
+      onClose={page === 'main' ? onClose : () => setPage('main')}
+      title={title}
+      subtitle={subtitle}
+      headerAction={
+        page === 'main' ? (
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setPage('faq')}
+              aria-label="معلومات الشحن"
+              className="min-w-[42px] min-h-[42px] rounded-xl bg-[#1F1F26] border border-white/[0.08] text-[#9A9AA6] hover:text-white flex items-center justify-center cursor-pointer"
+            >
+              <HelpCircle className="w-5 h-5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setPage('transactions')}
+              className="min-h-[42px] px-3 rounded-xl bg-[#1F1F26] border border-white/[0.08] hover:border-[#2DD4BF]/50 text-[#2DD4BF] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Receipt className="w-4 h-4" />
+              <span>السجل</span>
+            </button>
+          </div>
+        ) : undefined
+      }
+    >
+      {page === 'transactions' ? (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 gap-2.5">
+            <div className="bg-[#16161B] border border-[#2DD4BF]/25 rounded-2xl p-3.5">
+              <p className="text-[11px] font-bold text-[#8E8E9B]">إجمالي المضاف</p>
+              <p dir="ltr" className="font-display text-lg font-black text-[#2DD4BF] tabular-nums mt-0.5">
+                +{formatNum(txStats.incoming)}
+              </p>
+            </div>
+            <div className="bg-[#16161B] border border-[#FF8C90]/25 rounded-2xl p-3.5">
+              <p className="text-[11px] font-bold text-[#8E8E9B]">إجمالي المصروف</p>
+              <p dir="ltr" className="font-display text-lg font-black text-[#FF8C90] tabular-nums mt-0.5">
+                -{formatNum(txStats.outgoing)}
+              </p>
+            </div>
+          </div>
+
+          <SegmentedTabs
+            value={txFilter}
+            onChange={setTxFilter}
+            fullWidth
+            options={[
+              { id: 'all', label: 'الكل', badge: transactions.length },
+              { id: 'topup', label: 'الشحن' },
+              { id: 'gifts', label: 'الهدايا' },
+              { id: 'other', label: 'المتجر والألعاب' },
+            ]}
+          />
+
+          {filteredTx.length === 0 ? (
+            <div className="py-16 text-center space-y-2 bg-[#16161B] border border-white/[0.06] rounded-3xl">
+              <Receipt className="w-10 h-10 text-[#7C7C88] mx-auto" />
+              <p className="text-sm font-bold text-white">لا توجد معاملات في هذا التصنيف</p>
+            </div>
+          ) : (
+            <div className="bg-[#16161B] border border-white/[0.07] rounded-2xl divide-y divide-white/[0.05]">
+              {filteredTx.map((t) => (
+                <div key={t.id} className="px-4 py-3.5 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="font-bold text-sm text-white truncate">{t.title}</p>
+                    <p className="text-xs text-[#8E8E9B] mt-0.5 truncate">
+                      {t.details} · {formatTimeAgo(t.createdAt)}
+                    </p>
+                  </div>
+                  <span
+                    dir="ltr"
+                    className={`font-extrabold text-sm tabular-nums shrink-0 ${
+                      t.amount >= 0 ? 'text-[#2DD4BF]' : 'text-[#FF8C90]'
+                    }`}
+                  >
+                    {t.amount >= 0 ? `+${formatNum(t.amount)}` : formatNum(t.amount)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+          {hasMoreTx && (
+            <SecondaryButton
+              variant="neutral"
+              size="sm"
+              className="w-full"
+              disabled={loadingMoreTx}
+              onClick={() => void handleLoadMoreTx()}
+            >
+              {loadingMoreTx ? 'جاري التحميل...' : 'تحميل معاملات أقدم'}
+            </SecondaryButton>
+          )}
+        </div>
+      ) : page === 'gifts' ? (
+        <div className="space-y-4">
+          {unclaimedGifts.length > 0 && (
+            <div className="rounded-3xl p-4 bg-gradient-to-l from-[#1C1726] via-[#16161B] to-[#1D1810] border border-[#F5B82E]/35 flex items-center justify-between gap-3">
+              <div>
+                <p className="text-xs font-extrabold text-[#F5DE9A]">متاح للتحويل الفوري (70%)</p>
+                <p className="font-display text-2xl font-black text-white tabular-nums mt-0.5">
+                  +{formatNum(unclaimedEstimatedCoins)} عملة
+                </p>
+              </div>
+              <GoldButton
+                size="sm"
+                disabled={claimingGiftId !== null}
+                onClick={() => void handleClaimAllGifts()}
+              >
+                {claimingGiftId === 'all' ? 'جاري التحويل...' : 'استلام الكل'}
+              </GoldButton>
+            </div>
+          )}
+
+          {receivedGifts.length === 0 ? (
+            <div className="py-16 text-center space-y-2 bg-[#16161B] border border-white/[0.06] rounded-3xl">
+              <Gift className="w-10 h-10 text-[#7C7C88] mx-auto" />
+              <p className="text-sm font-bold text-white">لم تستلم هدايا بعد</p>
+              <p className="text-xs text-[#8E8E9B]">الهدايا المرسلة إليك في الغرف تظهر هنا لتحويل 70% من قيمتها إلى عملات.</p>
+            </div>
+          ) : (
+            <div className="bg-[#16161B] border border-white/[0.07] rounded-2xl divide-y divide-white/[0.05]">
+              {receivedGifts.map((g) => {
+                const payout = Math.max(1, Math.floor((g.coinCost || 0) * 0.7));
+                return (
+                  <div key={g.id} className="px-4 py-3.5 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="font-extrabold text-sm text-white truncate">{g.giftName}</p>
+                      <p className="text-xs text-[#8E8E9B] mt-0.5 truncate">
+                        من {g.senderName} · قيمة {formatNum(g.coinCost)} · {formatTimeAgo(g.createdAt)}
+                      </p>
+                    </div>
+                    {g.claimed ? (
+                      <span className="px-2.5 py-1 rounded-xl bg-white/[0.05] text-[11px] font-bold text-[#8E8E9B] shrink-0">
+                        تم التحويل
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={claimingGiftId !== null}
+                        onClick={() => void handleClaimSingleGift(g)}
+                        className="min-h-[36px] px-3 rounded-xl lux-teal-gradient text-black font-black text-xs shrink-0 cursor-pointer disabled:opacity-50"
+                      >
+                        {claimingGiftId === g.id ? '...' : `استلام +${formatNum(payout)}`}
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {hasMoreGifts && (
+            <SecondaryButton
+              variant="neutral"
+              size="sm"
+              className="w-full"
+              disabled={loadingMoreGifts}
+              onClick={() => void handleLoadMoreGifts()}
+            >
+              {loadingMoreGifts ? 'جاري التحميل...' : 'تحميل هدايا أقدم'}
+            </SecondaryButton>
+          )}
+        </div>
+      ) : page === 'faq' ? (
+        <div className="bg-[#16161B] border border-white/[0.07] rounded-3xl p-5 space-y-3.5 text-sm text-[#D4D4DC] leading-relaxed">
+          <p className="font-extrabold text-white">شفافية المحفظة والشحن في FFF KSA</p>
+          <p>· تخضع جميع الأرصدة والمعاملات والهدايا لقواعد Firestore الذرية لمنع التلاعب بالأرصدة.</p>
+          <p>· في المرحلة الحالية، حزم الشحن والاشتراكات تعمل كشحن تجريبي مباشر دون خصم مالي حقيقي بانتظار اعتماد مزود الدفع (Apple Pay / Moyasar / Stripe).</p>
+          <p>· عند استلامك أي هدية داخل الغرف، يمكنك تحويل 70% من قيمتها فوراً إلى رصيد عملاتك عبر «صندوق الهدايا الواردة».</p>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {/* Transparent Sandbox Billing Banner */}
+          <div className="rounded-2xl bg-[#131820] border border-[#2DD4BF]/25 px-4 py-3 flex items-start gap-2.5 text-xs">
+            <ShieldCheck className="w-4 h-4 text-[#2DD4BF] shrink-0 mt-0.5" />
+            <p className="text-[#CBD5E1] leading-relaxed">
+              <strong className="text-[#2DD4BF]">الوضع التجريبي النشط:</strong> حزم الشحن أدناه تضيف عملات ونقاط VIP إلى قاعدة البيانات لاختبار الهدايا والمزايا دون خصم مالي فعلي حتى اعتماد بوابة الدفع.
+            </p>
+          </div>
+
+          {/* Balance Hero + Subscription & Received Gifts Shortcuts */}
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+            <div className="md:col-span-6 rounded-3xl p-5 bg-[#16161B] border border-[#F5B82E]/25 flex items-center justify-between gap-4">
+              <div className="space-y-1">
+                <p className="text-xs font-extrabold text-[#9A9AA6]">الرصيد الحالي</p>
+                <p className="font-display text-3xl sm:text-4xl font-black text-white tabular-nums">
+                  {formatNum(wallet?.balance ?? 0)}
+                </p>
+                <p className="text-xs text-[#F5B82E] font-bold">
+                  {activeSub ? `اشتراك ${activeSub.name} نشط حالياً` : 'عملة FFF KSA'}
+                </p>
+              </div>
+              <span className="w-14 h-14 rounded-2xl lux-gold-gradient flex items-center justify-center shrink-0 shadow-[0_8px_24px_rgba(245,184,46,0.28)]">
+                <Coins className="w-7 h-7 text-black" />
+              </span>
+            </div>
+
+            <div className="md:col-span-6 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-1 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setPage('gifts')}
+                className="bg-[#16161B] border border-white/[0.08] hover:border-[#F5B82E]/45 rounded-2xl px-4 py-3.5 flex items-center justify-between gap-3 text-right cursor-pointer transition-colors"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-[#F5B82E]/15 flex items-center justify-center shrink-0">
+                    <Gift className="w-5 h-5 text-[#F5B82E]" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="font-extrabold text-sm text-white">الهدايا الواردة</p>
+                    <p className="text-[11px] text-[#9A9AA6] truncate">
+                      {unclaimedGifts.length > 0
+                        ? `${unclaimedGifts.length} جاهزة (+${formatNum(unclaimedEstimatedCoins)} عملة)`
+                        : `${receivedGifts.length} هدية مستلمة`}
+                    </p>
+                  </div>
+                </div>
+                {unclaimedGifts.length > 0 ? (
+                  <span className="px-2 py-0.5 rounded-full bg-[#F5B82E] text-black text-[11px] font-black tabular-nums shrink-0">
+                    {unclaimedGifts.length}
+                  </span>
+                ) : (
+                  <ChevronLeft className="w-4 h-4 text-[#9A9AA6] shrink-0" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenSubscription();
+                }}
+                className="bg-[#16161B] border border-white/[0.08] hover:border-[#2DD4BF]/50 rounded-2xl px-4 py-3.5 flex items-center justify-between gap-3 text-right cursor-pointer transition-colors"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-[#2DD4BF]/15 flex items-center justify-center shrink-0">
+                    <Sparkles className="w-5 h-5 text-[#2DD4BF]" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="font-extrabold text-sm text-white">الاشتراك الشهري</p>
+                    <p className="text-[11px] text-[#9A9AA6] truncate">
+                      {activeSub ? `الباقة: ${activeSub.name}` : 'رصيد فوري ويومي بقيمة مضاعفة'}
+                    </p>
+                  </div>
+                </div>
+                <ChevronLeft className="w-4 h-4 text-[#9A9AA6] shrink-0" />
+              </button>
+            </div>
+          </div>
+
+          {/* Visual VIP Next-Level Progress Card */}
+          <div className="rounded-3xl bg-[#14141B] border border-[#F5B82E]/22 p-4 space-y-2.5">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2 min-w-0">
+                {currentVipLevel > 0 ? (
+                  <VipBadge level={currentVipLevel} size="sm" />
+                ) : (
+                  <span className="px-2 py-0.5 rounded-lg bg-white/[0.06] border border-white/10 text-[11px] font-black text-[#D4D4DC]">
+                    VIP 0
+                  </span>
+                )}
+                <div className="min-w-0">
+                  <p className="text-xs font-black text-white">
+                    {nextVipTier
+                      ? `التقدم نحو VIP ${nextVipTier.level}`
+                      : 'وصلت لأعلى مستوى VIP (21)'}
+                  </p>
+                  <p className="text-[11px] text-[#9A9AA6] tabular-nums">
+                    {formatNum(vipPoints)}
+                    {nextVipTier ? ` / ${formatNum(nextVipTier.totalPoints)} نقطة` : ' نقطة'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {nextVipTier && <VipBadge level={nextVipTier.level} size="sm" />}
+                {onOpenVip && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenVip();
+                    }}
+                    className="min-h-[32px] px-2.5 rounded-xl bg-[#F5B82E]/14 border border-[#F5B82E]/35 text-[#F5DE9A] text-[11px] font-extrabold hover:bg-[#F5B82E]/22 transition-colors cursor-pointer"
+                  >
+                    مزايا VIP
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="relative w-full h-2.5 rounded-full bg-[#09090D] border border-white/[0.06] overflow-hidden">
+              {hoveredPack && nextVipTier && (
+                <div
+                  className="absolute inset-y-0 right-0 rounded-full bg-[#2DD4BF]/35 transition-all duration-200"
+                  style={{ width: `${projectedVipPct}%` }}
+                />
+              )}
+              <div
+                className="relative h-full rounded-full bg-gradient-to-l from-[#F5B82E] via-[#F5DE9A] to-[#2DD4BF] transition-all duration-300"
+                style={{ width: `${vipProgressPct}%` }}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="font-bold text-[#CBD5E1] tabular-nums">
+                {hoveredPack && nextVipTier ? (
+                  projectedVipLevel > currentVipLevel ? (
+                    <span className="text-[#2DD4BF]">
+                      مع هذه الحزمة ترتقي مباشرة إلى VIP {projectedVipLevel}!
+                    </span>
+                  ) : (
+                    <span>
+                      بعد الحزمة: {projectedVipPct}% · متبقي{' '}
+                      {formatNum(Math.max(0, nextVipTier.totalPoints - projectedVipPoints))} نقطة
+                    </span>
+                  )
+                ) : nextVipTier ? (
+                  `متبقي ${formatNum(Math.max(0, nextVipTier.totalPoints - vipPoints))} نقطة للمستوى القادم`
+                ) : (
+                  'جميع مزايا VIP الأسطورية مفتوحة'
+                )}
+              </span>
+              <span className="font-black text-[#F5B82E] tabular-nums shrink-0">
+                {vipProgressPct}%
+              </span>
+            </div>
+          </div>
+
+          {/* 6 Coin Packs Grid */}
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between px-1">
+              <p className="text-xs font-extrabold text-[#9A9AA6]">حزم الشحن المتاحة</p>
+              <span className="text-[11px] font-bold text-[#2DD4BF]">شحن فوري تجريبي</span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+              {COIN_PACKS.map((p) => {
+                const lvlAfterPack = vipLevelFor(vipPoints + p.vipBonus);
+                const levelsUp = lvlAfterPack > currentVipLevel;
+                return (
+                  <button
+                    key={p.productId}
+                    type="button"
+                    disabled={buyingId === p.productId}
+                    onMouseEnter={() => setHoveredPackId(p.productId)}
+                    onMouseLeave={() => setHoveredPackId((cur) => (cur === p.productId ? null : cur))}
+                    onFocus={() => setHoveredPackId(p.productId)}
+                    onBlur={() => setHoveredPackId((cur) => (cur === p.productId ? null : cur))}
+                    onClick={() => void handleBuyPack(p)}
+                    className="relative bg-[#16161B] border border-white/[0.08] hover:border-[#F5B82E] rounded-2xl p-4 flex flex-col items-center justify-between gap-3 active:scale-[0.97] transition-all cursor-pointer disabled:opacity-50"
+                  >
+                    {levelsUp && (
+                      <span className="px-2 py-0.5 rounded-full bg-[#2DD4BF]/18 border border-[#2DD4BF]/45 text-[#2DD4BF] text-[10px] font-black tabular-nums">
+                        يرقيك إلى V{lvlAfterPack}
+                      </span>
+                    )}
+                    <span className="w-11 h-11 rounded-2xl bg-[#F5B82E]/12 flex items-center justify-center">
+                      <Coins className="w-6 h-6 text-[#F5B82E]" />
+                    </span>
+                    <div className="text-center space-y-0.5">
+                      <p className="font-display font-black text-base text-white tabular-nums">
+                        {formatNum(p.coins)}
+                      </p>
+                      <p className="text-[11px] font-bold text-[#2DD4BF] tabular-nums">
+                        +{formatNum(p.vipBonus)} VIP
+                      </p>
+                    </div>
+                    <span
+                      dir="ltr"
+                      className="w-full min-h-[38px] rounded-xl bg-[#24242E] text-white font-extrabold text-xs flex items-center justify-center"
+                    >
+                      {buyingId === p.productId ? 'جاري الإضافة...' : `$US ${p.price.replace(' $', '')} · تجربة`}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="pt-2 text-center space-y-2">
+            <p className="text-xs text-[#8E8E9B]">بالاستخدام أنت توافق على شروط الخدمة وسياسة الخصوصية.</p>
+            <div className="flex items-center justify-center gap-5 text-xs font-bold text-[#2DD4BF]">
+              <button
+                type="button"
+                onClick={() => onOpenLegal('terms')}
+                className="cursor-pointer hover:underline"
+              >
+                شروط الخدمة
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenLegal('privacy')}
+                className="cursor-pointer hover:underline"
+              >
+                سياسة الخصوصية
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </PushSubView>
+  );
+};
+
+export const SubscriptionModal: React.FC<{
+  open: boolean;
+  onClose: () => void;
+  profile: UserProfile;
+  wallet: WalletData | null;
+}> = ({ open, onClose, profile, wallet }) => {
+  const [selectedIdx, setSelectedIdx] = useState(0);
+  const [perksOpen, setPerksOpen] = useState(true);
+  const [loading, setLoading] = useState(false);
+  const { showToast } = useToast();
+
+  const plan = SUBSCRIPTION_PLANS[selectedIdx];
+  const isThisTierActive =
+    wallet?.subscriptionTier === plan.tier && (wallet?.subscriptionExpiresAtMs || 0) > Date.now();
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const canClaimDaily =
+    wallet &&
+    wallet.subscriptionTier !== 'none' &&
+    wallet.subscriptionExpiresAtMs > Date.now() &&
+    wallet.lastDailyClaimDate !== todayStr;
+
+  const activePlanObj = SUBSCRIPTION_PLANS.find((p) => p.tier === wallet?.subscriptionTier);
+
+  const tierTheme =
+    selectedIdx === 0
+      ? { btn: 'bg-[#2DD4BF] text-black', badge: 'text-[#2DD4BF]', tagBg: 'bg-[#2DD4BF]/20 text-[#2DD4BF]' }
+      : selectedIdx === 1
+        ? { btn: 'bg-[#3B82F6] text-white', badge: 'text-[#60A5FA]', tagBg: 'bg-[#3B82F6]/20 text-[#60A5FA]' }
+        : { btn: 'lux-gold-gradient text-black', badge: 'text-[#F5B82E]', tagBg: 'bg-[#F5B82E]/20 text-[#F5B82E]' };
+
+  const handleSubscribe = async () => {
+    setLoading(true);
+    try {
+      await subscribePlan(profile.id, plan);
+      showToast(`تم تفعيل اشتراك ${plan.name} وإضافة ${formatNum(plan.instant)} عملة!`, 'success');
+    } catch {
+      showToast('تعذر تفعيل الاشتراك.', 'error');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleClaimDaily = async () => {
+    if (!activePlanObj) return;
+    setLoading(true);
+    try {
+      const ok = await claimDailySubBonus(profile.id, activePlanObj.daily);
+      if (ok) {
+        showToast(`تم استلام مكافأة اليوم (${formatNum(activePlanObj.daily)} عملة)!`, 'success');
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const daysRemaining = isThisTierActive && wallet?.subscriptionExpiresAtMs
+    ? Math.max(1, Math.ceil((wallet.subscriptionExpiresAtMs - Date.now()) / (24 * 60 * 60 * 1000)))
+    : 0;
+
+  return (
+    <PushSubView
+      open={open}
+      onClose={onClose}
+      title="الاشتراك الشهري"
+      subtitle="مزايا مضاعفة وعملات يومية متجددة"
+      maxWidthClass="md:max-w-2xl"
+    >
+      <div className="space-y-5">
+        <div className="grid grid-cols-3 gap-1.5 bg-[#16161B] border border-white/[0.07] p-1 rounded-2xl">
+          {SUBSCRIPTION_PLANS.map((p, i) => (
+            <button
+              key={p.tier}
+              type="button"
+              onClick={() => setSelectedIdx(i)}
+              className={`min-h-[44px] rounded-xl text-sm font-black transition-all cursor-pointer ${
+                selectedIdx === i
+                  ? i === 0
+                    ? 'bg-[#2DD4BF] text-black'
+                    : i === 1
+                      ? 'bg-[#3B82F6] text-white'
+                      : 'lux-gold-gradient text-black'
+                  : 'text-[#9A9AA6] hover:text-white'
+              }`}
+            >
+              {p.name}
+            </button>
+          ))}
+        </div>
+
+        <div className="text-center py-2 space-y-1.5">
+          <div className="w-16 h-16 rounded-2xl bg-[#16161B] border border-white/10 mx-auto flex items-center justify-center">
+            <Diamond className={`w-9 h-9 ${tierTheme.badge}`} />
+          </div>
+          <h3 className="font-display text-2xl font-black text-white">اشتراك {plan.name}</h3>
+          <p className={`text-xs font-bold ${isThisTierActive ? 'text-[#2DD4BF]' : 'text-[#8E8E9B]'}`}>
+            {isThisTierActive
+              ? `مفعّل حالياً · متبقي ${daysRemaining} يوم`
+              : 'غير مشترك في هذه الباقة'}
+          </p>
+        </div>
+
+        <div className="bg-[#16161B] border border-white/[0.08] rounded-3xl p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <p className="text-base font-extrabold text-white">العائد الشهري الإجمالي</p>
+            <span className={`px-2.5 py-1 rounded-lg text-xs font-extrabold ${tierTheme.tagBg}`}>
+              قيمة {selectedIdx === 2 ? '3x' : '3.5x'}
+            </span>
+          </div>
+
+          <div className="flex items-baseline gap-2">
+            <span className="font-display text-3xl sm:text-4xl font-black text-white tabular-nums">
+              {formatNum(plan.monthly)}
+            </span>
+            <span className="text-sm text-[#9A9AA6]">عملة شهرياً</span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div className="bg-[#111116] rounded-2xl p-4 border border-white/[0.06] space-y-1">
+              <Zap className={`w-5 h-5 ${tierTheme.badge}`} />
+              <p className="text-lg font-black text-white tabular-nums">{formatNum(plan.instant)}</p>
+              <p className="text-xs text-[#9A9AA6]">تُضاف فوراً</p>
+            </div>
+            <div className="bg-[#111116] rounded-2xl p-4 border border-white/[0.06] space-y-1">
+              <Calendar className={`w-5 h-5 ${tierTheme.badge}`} />
+              <p className="text-lg font-black text-white tabular-nums">{formatNum(plan.daily)}</p>
+              <p className="text-xs text-[#9A9AA6]">يومياً عند الاستلام</p>
+            </div>
+          </div>
+        </div>
+
+        <div className="bg-[#16161B] border border-white/[0.07] rounded-2xl overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setPerksOpen((v) => !v)}
+            className="w-full min-h-[50px] px-4 py-3.5 flex items-center justify-between text-right cursor-pointer"
+          >
+            <span className="font-extrabold text-sm text-white">مزايا الباقة</span>
+            <ChevronLeft
+              className={`w-5 h-5 text-[#9A9AA6] transition-transform ${
+                perksOpen ? '-rotate-90' : ''
+              }`}
+            />
+          </button>
+          {perksOpen && (
+            <div className="px-4 pb-4 space-y-2 text-xs text-[#D4D4DC] border-t border-white/[0.06] pt-3 leading-relaxed">
+              <p>· مكافأة يومية متجددة طوال مدة الاشتراك (30 يوماً).</p>
+              <p>· تعزيز فوري لنقاط VIP (+{formatNum(plan.vipBonus)} نقطة).</p>
+              <p>· شارة تميّز وتفوق في الظهور داخل قوائم الغرف.</p>
+            </div>
+          )}
+        </div>
+
+        {canClaimDaily && activePlanObj && (
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => void handleClaimDaily()}
+            className="w-full min-h-[48px] rounded-2xl bg-[#2DD4BF]/15 border border-[#2DD4BF]/50 text-[#2DD4BF] font-extrabold text-sm cursor-pointer hover:bg-[#2DD4BF]/25"
+          >
+            استلام مكافأة اليوم ({formatNum(activePlanObj.daily)} عملة)
+          </button>
+        )}
+
+        <button
+          type="button"
+          disabled={loading}
+          onClick={handleSubscribe}
+          className={`w-full min-h-[52px] rounded-2xl font-black text-base cursor-pointer active:scale-[0.98] transition-all disabled:opacity-50 ${tierTheme.btn}`}
+        >
+          {loading
+            ? 'جاري التفعيل...'
+            : isThisTierActive
+              ? `تجديد باقة ${plan.name} (${plan.price} · تفعيل تجريبي)`
+              : `اشترك الآن · ${plan.price} / شهرياً (تفعيل تجريبي)`}
+        </button>
+      </div>
+    </PushSubView>
+  );
+};
+
+function vipBracketPerks(level: number): string[] {
+  if (level >= 21) {
+    return [
+      'الشارة الوردية الإمبراطورية VIP 21 بتاج وردي ذهبي مرصع بالماس',
+      'هالة موجات صوتية وردية متلألئة وفقاعة دردشة وردية حصرية',
+      'صلاحية كاملة لمدة 365 يوماً وأقصى أولوية ظهور في التطبيق',
+    ];
+  }
+  if (level === 20) {
+    return [
+      'الشارة الإمبراطورية العليا VIP 20 بتاج خماسي مرصع وتدرج ذهبي وقرمزي',
+      'هالة القمة رباعية الحلقات وبريق النجوم الماسية في الغرف الصوتية',
+      'صلاحية كاملة لمدة 365 يوماً وأقصى أولوية ظهور في التطبيق',
+    ];
+  }
+  if (level === 19) {
+    return [
+      'الشارة الملكية VIP 19 بتاج ماسي بلاتيني وتدرج سماوي متوهج',
+      'موجات صوتية بلورية رباعية الحلقات وفقاعة دردشة سماوية حصرية',
+      'صلاحية ممتدة 365 يوماً وأولوية قصوى في جميع الغرف والقوائم',
+    ];
+  }
+  if (level >= 18) {
+    return [
+      'الشارة الأسطورية VIP 18 بتاج ثلاثي الأبعاد وتدرج ذهبي ملكي وبنفسجي',
+      'أعلى هالة موجات صوت أسطورية متعددة الحلقات في الغرف',
+      'صلاحية 180 يوماً وأعلى أولوية ظهور في التطبيق',
+    ];
+  }
+  if (level >= 15) {
+    return [
+      'شارة VIP حمراء ووردية فاخرة بحواف ذهبية ثلاثية الأبعاد',
+      'موجات صوتية متقدمة ومضيئة في المقاعد الصوتية',
+      'صلاحية 180 يوماً لكل دورة تجديد',
+    ];
+  }
+  if (level >= 13) {
+    return [
+      'شارة VIP نحاسية برونزية أو ذهبية فاخرة ببريق معدني بارز',
+      'ظهور متقدم في قوائم المتحدثين والمجتمع',
+      'صلاحية تصل إلى 180 يوماً في المستوى الذهبي الفاخر',
+    ];
+  }
+  if (level === 12) {
+    return [
+      'شارة VIP 12 بنفسجية ملكية صريحة بزخارف ذهبية جانبية',
+      'لون اسم بنفسجي ملكي يميز رسائلك الفورية',
+      'صلاحية 90 يوماً قابلة للتجديد بنقاط الحفاظ',
+    ];
+  }
+  if (level >= 9) {
+    return [
+      'شارة VIP من المجموعة الزرقاء السماوية أو الملكية أو البنفسجي البارد',
+      'موجات صوتية زرقاء نقية عند التحدث على المايك',
+      'صلاحية 90 يوماً من تاريخ الترقية',
+    ];
+  }
+  if (level >= 4) {
+    return [
+      'شارة VIP زمردية فاخرة بإطار ذهبي ثلاثي الأبعاد',
+      'لون اسم زمردي وموجات صوتية خضراء متدرجة في الغرف',
+      'صلاحية 90 يوماً قابلة للتمديد',
+    ];
+  }
+  return [
+    'شارة VIP فضية بجانب الاسم في الملف والغرف',
+    'توثيق نقاطك من كل شحنة أو هدية مرسلة',
+    'صلاحية 90 يوماً لكل مستوى',
+  ];
+}
+
+const BADGE_BOARD_GROUPS: Array<{
+  key: 'green' | 'blue' | 'purple' | 'metal' | 'crimson' | 'legendary';
+  title: string;
+  subtitle: string;
+}> = [
+  { key: 'green', title: 'المجموعة الخضراء (V4 – V8)', subtitle: 'من الأخضر الزمردي الداكن إلى الملكي' },
+  { key: 'blue', title: 'المجموعة الزرقاء (V9 – V11)', subtitle: 'سماوي فاتح، أزرق ملكي داكن، بنفسجي مائل للأزرق' },
+  { key: 'purple', title: 'المجموعة البنفسجية (V12)', subtitle: 'بنفسجي ملكي مشبع بزخارف ذهبية' },
+  { key: 'metal', title: 'المجموعة النحاسية والذهبية (V13 – V14)', subtitle: 'برونزي نحاسي ثم ذهبي فاخر' },
+  { key: 'crimson', title: 'المجموعة الحمراء والوردية (V15 – V17)', subtitle: 'أحمر برتقالي، أحمر داكن مع الوردي، فوشي ووردي' },
+  { key: 'legendary', title: 'المستوى الملكي الأسطوري (V18 – V21)', subtitle: 'تدرج ملكي وصولاً إلى التاج الماسي والوردي الإمبراطوري الأعلى' },
+];
+
+export const VipModal: React.FC<{
+  open: boolean;
+  onClose: () => void;
+  profile: UserProfile;
+  onOpenWallet: () => void;
+}> = ({ open, onClose, profile, onOpenWallet }) => {
+  const [view, setView] = useState<'overview' | 'rules' | 'badges'>('overview');
+  const points = profile.vipPoints || 0;
+  const level = vipLevelFor(points);
+  const [inspectLevel, setInspectLevel] = useState<number>(Math.max(4, level || 4));
+  const [wavePreviewActive, setWavePreviewActive] = useState<boolean>(true);
+
+  useEffect(() => {
+    if (open) {
+      setView('overview');
+      setInspectLevel(Math.max(1, vipLevelFor(profile.vipPoints || 0)));
+      setWavePreviewActive(true);
+    }
+  }, [open, profile.vipPoints]);
+
+  const next = VIP_LEVELS.find((v) => v.level === level + 1) || null;
+  const from = level === 0 ? 0 : VIP_LEVELS[level - 1].totalPoints;
+  const progress = next
+    ? Math.max(0, Math.min(1, (points - from) / (next.totalPoints - from)))
+    : 1;
+
+  const currentTierMeta = vipTierPerksFor(level);
+  const selectedTier = VIP_LEVELS.find((v) => v.level === inspectLevel) || VIP_LEVELS[0];
+  const selectedTierMeta = vipTierPerksFor(selectedTier.level);
+  const selectedWave = vipWaveMeta(selectedTier.level);
+  const selectedSpec = VIP_BADGE_CATALOG.find((b) => b.level === selectedTier.level);
+  const previewBubbleStyle = vipChatBubbleStyle(selectedTier.level);
+  const tierUnlocked = level >= selectedTier.level;
+  const pointsShort = Math.max(0, selectedTier.totalPoints - points);
+
+  const modalTitle =
+    view === 'rules'
+      ? 'جدول مستويات VIP (1–21)'
+      : view === 'badges'
+        ? 'لوحة شارات VIP (V4–V21)'
+        : 'مركز امتيازات VIP';
+
+  const modalSubtitle =
+    view === 'rules'
+      ? 'نقاط الوصول والحفاظ لكل مستوى'
+      : view === 'badges'
+        ? 'معاينة جميع الشارات الـ18 مرتبة تصاعدياً'
+        : `${currentTierMeta.rankTitle} · المستويات 1 إلى 21`;
+
+  return (
+    <PushSubView
+      open={open}
+      onClose={view === 'overview' ? onClose : () => setView('overview')}
+      title={modalTitle}
+      subtitle={modalSubtitle}
+      headerAction={
+        view === 'overview' ? (
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setView('badges')}
+              className="min-h-[38px] px-2.5 rounded-xl bg-[#1F1F26] border border-[#F5B82E]/30 text-[#F5DE9A] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <LayoutGrid className="w-3.5 h-3.5 text-[#F5B82E]" />
+              <span>لوحة الشارات</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setView('rules')}
+              className="min-h-[38px] px-2.5 rounded-xl bg-[#1F1F26] border border-white/[0.08] text-[#9A9AA6] hover:text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              <span>الجدول</span>
+            </button>
+          </div>
+        ) : undefined
+      }
+    >
+      {view === 'badges' ? (
+        <div className="space-y-5">
+          {/* Unified Full Comparison Board (V4 -> V21) */}
+          <div className="bg-[#11131B] border border-[#F5B82E]/25 rounded-3xl overflow-hidden shadow-xl">
+            <div className="px-4 py-3 border-b border-white/[0.07] flex items-center justify-between gap-2">
+              <div>
+                <h4 className="text-sm font-black text-[#F5DE9A]">
+                  اللوحة الشاملة لشارات FFF KSA
+                </h4>
+                <p className="text-[11px] text-[#9A9AA6] mt-0.5">
+                  18 شارة مستقلة من V4 حتى القمة الوردية V21 للمقارنة المباشرة
+                </p>
+              </div>
+              <span className="text-[11px] font-black text-[#2DD4BF] bg-[#2DD4BF]/10 border border-[#2DD4BF]/25 px-2.5 py-1 rounded-lg">
+                V4 → V21
+              </span>
+            </div>
+            <div className="p-3 bg-[#0A0B10] space-y-3">
+              <img
+                src="/assets/vip/vip-board.png"
+                alt="لوحة شارات VIP من V4 إلى V18"
+                className="w-full h-auto rounded-2xl border border-white/[0.06]"
+              />
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div className="rounded-2xl bg-gradient-to-l from-[#0B1C3A] to-[#0E2F5A] border border-[#67E8F9]/35 px-3.5 py-3 flex items-center justify-between gap-2.5">
+                  <div className="min-w-0">
+                    <p className="text-xs font-black text-[#A5F3FC] truncate">VIP 19 · الماسي</p>
+                    <p className="text-[10px] text-[#BAE6FD]/80 mt-0.5">الشفق الماسي · 365 يوم</p>
+                  </div>
+                  <VipBadge level={19} size="md" />
+                </div>
+                <div className="rounded-2xl bg-gradient-to-l from-[#2A0E22] to-[#3A1138] border border-[#FFE885]/40 px-3.5 py-3 flex items-center justify-between gap-2.5">
+                  <div className="min-w-0">
+                    <p className="text-xs font-black text-[#FFE885] truncate">VIP 20 · الإمبراطوري</p>
+                    <p className="text-[10px] text-[#FDE68A]/85 mt-0.5">السيادة العليا · 365 يوم</p>
+                  </div>
+                  <VipBadge level={20} size="md" />
+                </div>
+                <div className="rounded-2xl bg-gradient-to-l from-[#3E0822] to-[#6B1242] border border-[#FF75C3]/50 px-3.5 py-3 flex items-center justify-between gap-2.5">
+                  <div className="min-w-0">
+                    <p className="text-xs font-black text-[#FBCFE8] truncate">VIP 21 · الوردي الملكي</p>
+                    <p className="text-[10px] text-[#F9A8D4]/90 mt-0.5">الورود الماسية · 365 يوم</p>
+                  </div>
+                  <VipBadge level={21} size="md" />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Ascending Grouped Cards with Live Large + Small App Preview */}
+          <div className="space-y-4">
+            {BADGE_BOARD_GROUPS.map((grp) => {
+              const items = VIP_BADGE_CATALOG.filter((b) => b.group === grp.key);
+              return (
+                <div
+                  key={grp.key}
+                  className="bg-[#16161B] border border-white/[0.07] rounded-3xl p-4 space-y-3"
+                >
+                  <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] pb-2.5">
+                    <div>
+                      <h5 className="text-xs font-black text-white">{grp.title}</h5>
+                      <p className="text-[11px] text-[#8E8E9B] mt-0.5">{grp.subtitle}</p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {items.map((spec) => {
+                      const isCurrent = spec.level === level;
+                      return (
+                        <button
+                          key={spec.level}
+                          type="button"
+                          onClick={() => {
+                            setInspectLevel(spec.level);
+                            setView('overview');
+                          }}
+                          className={`text-right rounded-2xl p-3.5 border transition-all cursor-pointer flex items-center justify-between gap-3 ${
+                            isCurrent
+                              ? 'bg-[#2DD4BF]/10 border-[#2DD4BF]/50'
+                              : 'bg-[#101015] border-white/[0.06] hover:border-[#F5B82E]/35'
+                          }`}
+                        >
+                          <div className="space-y-1.5 min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span
+                                className="text-xs font-black"
+                                style={{ color: spec.accent }}
+                              >
+                                VIP {spec.level}
+                              </span>
+                              <span className="text-xs font-bold text-white truncate">
+                                {spec.title}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <span className="text-[10px] text-[#8E8E9B]">بحجم القائمة:</span>
+                              <VipBadge level={spec.level} size="sm" />
+                            </div>
+                          </div>
+                          <div className="shrink-0">
+                            <VipBadge level={spec.level} size="md" />
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : view === 'rules' ? (
+        <div className="space-y-4">
+          <div className="bg-[#16161B] border border-white/[0.07] rounded-2xl p-4 text-xs text-[#D4D4DC] space-y-1.5 leading-relaxed">
+            <p>· كل عملية شحن أو إرسال هدية تمنحك نقاط VIP تُحسب فوراً نحو المستوى التالي.</p>
+            <p>· نقاط الحفاظ تُبقي مستواك مفعّلاً خلال مدة الصلاحية المحددة.</p>
+          </div>
+
+          <div className="bg-[#16161B] border border-white/[0.07] rounded-2xl overflow-hidden">
+            <div className="grid grid-cols-4 px-4 py-3 text-xs font-bold text-[#9A9AA6] border-b border-white/[0.06]">
+              <span>المستوى</span>
+              <span>الوصول</span>
+              <span>الحفاظ</span>
+              <span>الصلاحية</span>
+            </div>
+            <div className="divide-y divide-white/[0.05]">
+              {VIP_LEVELS.map((v) => {
+                const isCurrent = v.level === level;
+                return (
+                  <div
+                    key={v.level}
+                    className={`grid grid-cols-4 items-center px-4 py-3 text-xs ${
+                      isCurrent ? 'bg-[#2DD4BF]/10' : ''
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <VipBadge level={v.level} size="sm" />
+                    </div>
+                    <span className="font-bold text-white tabular-nums">
+                      {formatNum(v.totalPoints)}
+                    </span>
+                    <span className="text-[#9A9AA6] tabular-nums">{formatNum(v.keepPoints)}</span>
+                    <span className="text-[#D4D4DC] tabular-nums">{v.days} يوم</span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-5">
+          {/* Current VIP Status Hero */}
+          <div className="bg-[#16161B] border border-[#F5B82E]/25 rounded-3xl p-6 text-center space-y-3.5 relative overflow-hidden">
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute -top-12 left-1/2 -translate-x-1/2 w-48 h-24 rounded-full bg-[#F5B82E]/10 blur-2xl"
+            />
+            <div className="relative flex justify-center">
+              {level > 0 ? (
+                <VipBadge level={level} size="lg" />
+              ) : (
+                <Crown className="w-14 h-14 text-[#F5B82E]" />
+              )}
+            </div>
+            <div className="relative">
+              <h3 className="font-display text-2xl font-black text-white">
+                {level === 0 ? 'VIP 0' : `VIP ${level}`}
+              </h3>
+              <p className="text-xs font-extrabold text-[#F5DE9A] mt-0.5">
+                {currentTierMeta.rankTitle}
+              </p>
+              <p className="text-xs text-[#9A9AA6] mt-1 tabular-nums">
+                رصيد نقاطك: {formatNum(points)} نقطة
+              </p>
+            </div>
+
+            <div className="w-full h-2.5 bg-[#0B0B0E] rounded-full overflow-hidden">
+              <div
+                className="h-full bg-gradient-to-l from-[#F5B82E] to-[#2DD4BF] transition-all duration-300"
+                style={{ width: `${Math.max(4, Math.round(progress * 100))}%` }}
+              />
+            </div>
+
+            <p className="text-xs font-bold text-[#D4D4DC] tabular-nums">
+              {next
+                ? `متبقي ${formatNum(next.totalPoints - points)} نقطة للوصول إلى VIP ${next.level}`
+                : 'وصلت إلى أعلى مستوى VIP (21)!'}
+            </p>
+          </div>
+
+          {/* Quick Banner to Open Ascending V4-V21 Showcase Board */}
+          <button
+            type="button"
+            onClick={() => setView('badges')}
+            className="w-full rounded-2xl bg-gradient-to-l from-[#1C1726] via-[#16161B] to-[#1D1810] border border-[#F5B82E]/30 hover:border-[#F5B82E]/60 p-3.5 flex items-center justify-between gap-3 transition-all cursor-pointer"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <VipBadge level={21} size="sm" />
+              <div className="text-right min-w-0">
+                <p className="text-xs font-black text-[#F5DE9A]">
+                  لوحة عرض ومقارنة شارات VIP (V4 – V21)
+                </p>
+                <p className="text-[11px] text-[#9A9AA6] truncate">
+                  استعرض الـ18 شارة كاملة مرتبة تصاعدياً من الزمردي حتى التاج الوردي الإمبراطوري
+                </p>
+              </div>
+            </div>
+            <ChevronLeft className="w-4 h-4 text-[#F5B82E] shrink-0" />
+          </button>
+
+          {/* Interactive Tier Explorer (V1 .. V21) */}
+          <div className="space-y-3">
+            <div className="flex items-center justify-between px-1">
+              <p className="text-xs font-extrabold text-[#9A9AA6]">استعراض المستويات (1–21)</p>
+              <span className="text-xs font-bold text-[#2DD4BF]">
+                المعاينة: VIP {selectedTier.level}
+                {selectedSpec ? ` · ${selectedSpec.title}` : ''}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2 overflow-x-auto pb-1.5">
+              {VIP_LEVELS.map((v) => {
+                const selected = v.level === inspectLevel;
+                return (
+                  <button
+                    key={v.level}
+                    type="button"
+                    onClick={() => setInspectLevel(v.level)}
+                    className={`min-h-[44px] px-2.5 rounded-xl border flex items-center justify-center shrink-0 transition-all cursor-pointer ${
+                      selected
+                        ? 'bg-[#2DD4BF]/15 border-[#2DD4BF] scale-[1.03]'
+                        : 'bg-[#16161B] border-white/[0.07] opacity-85 hover:opacity-100'
+                    }`}
+                  >
+                    <VipBadge level={v.level} size="sm" />
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Selected Tier Details + Interactive Previews */}
+            <div className="bg-[#16161B] border border-white/[0.07] rounded-3xl p-4 sm:p-5 space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <VipBadge level={selectedTier.level} size="md" />
+                  <div className="min-w-0">
+                    <VipUsername
+                      name={profile.displayName}
+                      suffix={` · ${selectedTierMeta.rankTitle}`}
+                      vipLevel={selectedTier.level}
+                      className="font-extrabold text-sm sm:text-base"
+                    />
+                    <p className="text-[11px] text-[#8E8E9B] tabular-nums mt-0.5">
+                      يتطلب {formatNum(selectedTier.totalPoints)} نقطة · صالح {selectedTier.days} يوم
+                    </p>
+                  </div>
+                </div>
+                {tierUnlocked ? (
+                  <span className="px-2.5 py-1 rounded-xl bg-[#2DD4BF]/15 text-[#2DD4BF] text-[11px] font-black shrink-0 inline-flex items-center gap-1">
+                    <Check className="w-3.5 h-3.5" />
+                    مفتوح
+                  </span>
+                ) : (
+                  <span className="px-2.5 py-1 rounded-xl bg-white/[0.05] text-[#9A9AA6] text-[11px] font-bold shrink-0 inline-flex items-center gap-1 tabular-nums">
+                    <Lock className="w-3 h-3" />
+                    -{formatNum(pointsShort)}
+                  </span>
+                )}
+              </div>
+
+              {/* Live VIP Voice Waves Preview */}
+              <div className="rounded-2xl bg-[#101015] border border-white/[0.06] p-4 flex items-center justify-between gap-4">
+                <div className="flex items-center gap-4 min-w-0">
+                  <div className="p-2 shrink-0">
+                    <GoldAvatar
+                      url={profile.avatarUrl}
+                      name={profile.displayName}
+                      size="md"
+                      frameId={profile.activeFrameId}
+                      vipLevel={selectedTier.level}
+                      isSpeaking={wavePreviewActive}
+                      speakingIntensity={70}
+                    />
+                  </div>
+                  <div className="min-w-0 space-y-1">
+                    <p
+                      className="text-xs font-black truncate"
+                      style={{ color: selectedWave.primary }}
+                    >
+                      {selectedWave.title}
+                    </p>
+                    <p className="text-[11px] text-[#9A9AA6] leading-relaxed">
+                      {selectedWave.description}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setWavePreviewActive((v) => !v)}
+                  className="min-h-[36px] px-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] text-white text-[11px] font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                >
+                  {wavePreviewActive ? (
+                    <>
+                      <VolumeX className="w-3.5 h-3.5 text-[#9A9AA6]" />
+                      <span>إيقاف</span>
+                    </>
+                  ) : (
+                    <>
+                      <Volume2 className="w-3.5 h-3.5 text-[#2DD4BF]" />
+                      <span>تجربة</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {/* Live Room Chat Bubble & Entry Preview */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="rounded-2xl bg-[#101015] border border-white/[0.06] p-3.5 space-y-2">
+                  <div className="flex items-center justify-between text-[11px] font-bold text-[#9A9AA6]">
+                    <span className="inline-flex items-center gap-1">
+                      <MessageSquare className="w-3.5 h-3.5 text-[#2DD4BF]" />
+                      معاينة فقاعة الدردشة
+                    </span>
+                    <span className="text-[#D4D4DC]">
+                      {selectedTier.level >= 7 ? 'مفعّلة' : 'تُفتح عند V7'}
+                    </span>
+                  </div>
+                  <div
+                    className="rounded-2xl px-3 py-2 text-xs text-white/95"
+                    style={
+                      previewBubbleStyle || {
+                        background: 'rgba(255,255,255,0.05)',
+                        border: '1px solid rgba(255,255,255,0.08)',
+                      }
+                    }
+                  >
+                    <div className="flex items-center gap-1.5 mb-0.5">
+                      <VipBadge level={selectedTier.level} size="xs" />
+                      <VipUsername
+                        name={profile.displayName}
+                        vipLevel={selectedTier.level}
+                        className="font-bold text-[11px]"
+                      />
+                    </div>
+                    <p className="text-[11px] text-[#E4E4EA]">أهلاً بالجميع في FFF KSA Room!</p>
+                  </div>
+                </div>
+
+                <div className="rounded-2xl bg-[#101015] border border-white/[0.06] p-3.5 space-y-2">
+                  <div className="flex items-center justify-between text-[11px] font-bold text-[#9A9AA6]">
+                    <span className="inline-flex items-center gap-1">
+                      <Crown className="w-3.5 h-3.5 text-[#F5B82E]" />
+                      تأثير دخول الغرف
+                    </span>
+                    <span className="text-[#F5DE9A]">
+                      {selectedTier.level >= 14
+                        ? 'شهاب ملكي'
+                        : selectedTier.level >= 7
+                          ? 'صقر ذهبي'
+                          : 'أساسي'}
+                    </span>
+                  </div>
+                  <div className="rounded-2xl p-2.5 bg-[#161620] border border-[#F5B82E]/25 text-[11px] text-[#E4E4EA] leading-relaxed">
+                    {selectedTierMeta.entryBanner}
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-1.5 border-t border-white/[0.06] pt-3">
+                {selectedTierMeta.perks.map((perk) => (
+                  <p key={perk} className="text-xs text-[#D4D4DC] flex items-start gap-2">
+                    <Check className="w-3.5 h-3.5 text-[#2DD4BF] shrink-0 mt-0.5" />
+                    <span>{perk}</span>
+                  </p>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <GoldButton
+            size="lg"
+            className="w-full"
+            onClick={() => {
+              onClose();
+              onOpenWallet();
+            }}
+          >
+            شحن الرصيد وكسب نقاط VIP
+          </GoldButton>
+        </div>
+      )}
+    </PushSubView>
+  );
+};
+
+export const StoreDecorationsModal: React.FC<{
+  open: boolean;
+  onClose: () => void;
+  initialTab: 'store' | 'decorations' | 'keepsakes';
+  profile: UserProfile;
+  wallet: WalletData | null;
+  onOpenVip?: () => void;
+  onOpenWallet?: () => void;
+}> = ({ open, onClose, initialTab, profile, wallet, onOpenVip, onOpenWallet }) => {
+  const [tab, setTab] = useState<'keepsakes' | 'store' | 'decorations'>(initialTab);
+  const [keepsakeCat, setKeepsakeCat] = useState<KeepsakeCategory>('bag');
+  const [previewEntryId, setPreviewEntryId] = useState<string>(profile.activeEntryEffectId || '');
+  const [focusedItemId, setFocusedItemId] = useState<string | null>(null);
+  const [previewVipLevel, setPreviewVipLevel] = useState<number>(() => vipLevelFor(profile.vipPoints || 0));
+  const [previewSpeaking, setPreviewSpeaking] = useState<boolean>(true);
+  const [entryReplayNonce, setEntryReplayNonce] = useState<number>(0);
+  const [catalog, setCatalog] = useState<StoreItem[]>(DEFAULT_STORE_ITEMS);
+  const [inventory, setInventory] = useState<InventoryItem[]>([]);
+  const [todaySpent, setTodaySpent] = useState<number>(0);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const { showToast } = useToast();
+
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
+
+  useEffect(() => {
+    if (open) {
+      setPreviewEntryId(profile.activeEntryEffectId || '');
+      setPreviewVipLevel(vipLevelFor(profile.vipPoints || 0));
+      setFocusedItemId(null);
+      setPreviewSpeaking(true);
+      setEntryReplayNonce((n) => n + 1);
+    }
+  }, [open, profile.activeEntryEffectId, profile.vipPoints]);
+
+  useEffect(() => {
+    if (!open) return;
+    void ensureStoreCatalogSeeded();
+    const unsubItems = onSnapshot(
+      query(collection(db, 'storeItems'), limit(50)),
+      (snap) => {
+        if (!snap.empty) {
+          setCatalog(snap.docs.map((d) => d.data() as StoreItem));
+        }
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'storeItems')
+    );
+
+    const unsubInv = onSnapshot(
+      query(collection(db, 'userInventory'), where('userId', '==', profile.id), limit(100)),
+      (snap) => {
+        setInventory(snap.docs.map((d) => ({ ...(d.data() as Omit<InventoryItem, 'id'>), id: d.id })));
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'userInventory')
+    );
+
+    const unsubTxs = onSnapshot(
+      query(
+        collection(db, 'transactions'),
+        where('userId', '==', profile.id),
+        where('type', '==', 'store_purchase'),
+        orderBy('createdAt', 'desc'),
+        limit(25)
+      ),
+      (snap) => {
+        const startOfDay = new Date();
+        startOfDay.setHours(0, 0, 0, 0);
+        const dayStartMs = startOfDay.getTime();
+        let total = 0;
+        snap.docs.forEach((d) => {
+          const data = d.data() as WalletTransaction;
+          if (tsMillis(data.createdAt) >= dayStartMs) {
+            total += Math.abs(data.amount || 0);
+          }
+        });
+        setTodaySpent(total);
+      },
+      () => {
+        // non-blocking counter
+      }
+    );
+
+    return () => {
+      unsubItems();
+      unsubInv();
+      unsubTxs();
+    };
+  }, [open, profile.id]);
+
+  const ownedIds = useMemo(() => new Set(inventory.map((i) => i.itemId)), [inventory]);
+  const myVipPoints = profile.vipPoints || 0;
+  const myVip = vipLevelFor(myVipPoints);
+  const nextVip = VIP_LEVELS.find((v) => v.level === myVip + 1) || null;
+  const vipFromPts = myVip === 0 ? 0 : VIP_LEVELS[myVip - 1].totalPoints;
+  const vipProgressPct = nextVip
+    ? Math.max(
+        3,
+        Math.min(100, Math.round(((myVipPoints - vipFromPts) / (nextVip.totalPoints - vipFromPts)) * 100))
+      )
+    : 100;
+
+  const previewEntryItem = previewEntryId
+    ? catalog.find((c) => c.id === previewEntryId) || null
+    : null;
+  const focusedItem = focusedItemId ? catalog.find((c) => c.id === focusedItemId) || null : null;
+  const isPreviewDirty =
+    previewEntryId !== (profile.activeEntryEffectId || '') ||
+    previewVipLevel !== myVip;
+
+  const isFalconPreview = previewEntryId === 'entry_golden_falcon';
+  const isMeteorPreview = previewEntryId === 'entry_royal_meteor';
+  const entryBorderGradient = isMeteorPreview
+    ? 'linear-gradient(110deg, #FF7A45, #FFD95E, #FF4FA3)'
+    : isFalconPreview
+      ? 'linear-gradient(110deg, #D4AF37, #FFF0B3, #2DD4BF)'
+      : previewVipLevel >= 4
+        ? (() => {
+            const [c1, c2] = vipColors(previewVipLevel);
+            return `linear-gradient(110deg, ${c1}, #FFF3C4, ${c2})`;
+          })()
+        : 'linear-gradient(110deg, rgba(45,212,191,0.55), rgba(255,255,255,0.2))';
+  const previewNameBubbleStyle = vipChatBubbleStyle(previewVipLevel);
+
+  const handleBuy = async (item: StoreItem) => {
+    setBusyId(item.id);
+    try {
+      await buyStoreItem(profile.id, item);
+      showToast(`تم شراء وتفعيل ${item.name}!`, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'تعذر إتمام الشراء.', 'error');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleBuyKeepsake = async (ks: KeepsakeDefinition) => {
+    setBusyId(ks.id);
+    try {
+      await buyKeepsakeItem(profile.id, ks);
+      showToast(`تم شراء تذكار ${ks.name} وإضافته لمقتنياتك!`, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'تعذر إتمام الشراء.', 'error');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleEquip = async (item: StoreItem) => {
+    if (item.category === 'keepsake') return;
+    const isEquipped =
+      item.category === 'frame'
+        ? profile.activeFrameId === item.id
+        : profile.activeEntryEffectId === item.id;
+    setBusyId(item.id);
+    try {
+      await equipStoreItem(profile.id, item.category, isEquipped ? '' : item.id);
+      showToast(isEquipped ? 'تم إلغاء التفعيل' : `تم تفعيل ${item.name}`, 'success');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const visibleInventoryCount = useMemo(
+    () => inventory.filter((item) => item.category !== 'frame').length,
+    [inventory]
+  );
+
+  const displayedItems = useMemo(() => {
+    const activeCatalog = catalog.filter((item) => item.category !== 'frame');
+    return tab === 'store' ? activeCatalog : activeCatalog.filter((item) => ownedIds.has(item.id));
+  }, [tab, catalog, ownedIds]);
+
+  const displayedKeepsakes = useMemo(
+    () => KEEPSAKE_CATALOG.filter((k) => !k.isStarter && k.category === keepsakeCat),
+    [keepsakeCat]
+  );
+
+  const ownedKeepsakes = useMemo(
+    () => KEEPSAKE_CATALOG.filter((k) => !k.isStarter && ownedIds.has(k.id)),
+    [ownedIds]
+  );
+
+  return (
+    <PushSubView
+      open={open}
+      onClose={onClose}
+      title={tab === 'decorations' ? 'الزينة والمقتنيات' : 'المتجر'}
+      subtitle={
+        tab === 'keepsakes'
+          ? 'تذكارات العلاقات الفاخرة القابلة للتطوير'
+          : tab === 'store'
+            ? 'تأثيرات دخول الغرف والموجات'
+            : `${visibleInventoryCount} عنصر مملوك`
+      }
+      headerAction={
+        <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#1F1F26] border border-white/[0.08] text-xs font-extrabold text-[#F5B82E] tabular-nums">
+          <Coins className="w-4 h-4" />
+          <span>{formatNum(wallet?.balance ?? 0)}</span>
+        </div>
+      }
+    >
+      <div className="space-y-4">
+        {/* Visual VIP Next-Level Progress Strip */}
+        <div className="rounded-2xl bg-[#13131A] border border-[#F5B82E]/22 px-3.5 py-3 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              {myVip > 0 ? (
+                <VipBadge level={myVip} size="xs" />
+              ) : (
+                <span className="px-2 py-0.5 rounded-md bg-white/[0.06] text-[10px] font-black text-[#D4D4DC]">
+                  VIP 0
+                </span>
+              )}
+              <span className="text-xs font-extrabold text-white truncate">
+                {nextVip
+                  ? `متبقي ${formatNum(Math.max(0, nextVip.totalPoints - myVipPoints))} نقطة لـ VIP ${nextVip.level}`
+                  : 'المستوى الإمبراطوري VIP 21 مكتمل'}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {nextVip && <VipBadge level={nextVip.level} size="xs" />}
+              <span className="text-[11px] font-black text-[#F5B82E] tabular-nums">
+                {vipProgressPct}%
+              </span>
+              {onOpenVip && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenVip();
+                  }}
+                  className="px-2 py-1 rounded-lg bg-[#F5B82E]/14 border border-[#F5B82E]/35 text-[#F5DE9A] text-[10px] font-black cursor-pointer hover:bg-[#F5B82E]/22"
+                >
+                  مركز VIP
+                </button>
+              )}
+              {onOpenWallet && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenWallet();
+                  }}
+                  className="px-2 py-1 rounded-lg bg-[#2DD4BF]/14 border border-[#2DD4BF]/35 text-[#2DD4BF] text-[10px] font-black cursor-pointer hover:bg-[#2DD4BF]/22"
+                >
+                  شحن
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="w-full h-2 rounded-full bg-[#09090D] border border-white/[0.06] overflow-hidden">
+            <div
+              className="h-full rounded-full bg-gradient-to-l from-[#F5B82E] via-[#F5DE9A] to-[#2DD4BF] transition-all duration-300"
+              style={{ width: `${vipProgressPct}%` }}
+            />
+          </div>
+        </div>
+
+        {/* Top Store Navigation Tabs */}
+        <div className="flex items-center gap-2 overflow-x-auto pb-1">
+          {[
+            { id: 'keepsakes' as const, label: 'التذكارات' },
+            { id: 'store' as const, label: 'تأثيرات الدخول والموجات' },
+            { id: 'decorations' as const, label: `مقتنياتي (${visibleInventoryCount})` },
+          ].map((t) => {
+            const active = tab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setTab(t.id)}
+                className={`min-h-[38px] px-4 rounded-xl text-xs font-extrabold whitespace-nowrap transition-all cursor-pointer ${
+                  active
+                    ? 'bg-[#2DD4BF]/18 text-[#2DD4BF] border border-[#2DD4BF]/50'
+                    : 'bg-[#16161B] text-[#9A9AA6] border border-white/[0.07] hover:text-white'
+                }`}
+              >
+                {t.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {tab === 'keepsakes' ? (
+          <div className="space-y-4">
+            {/* Daily Spend Status Strip (matching reference video) */}
+            <div className="rounded-2xl bg-[#12171B] border border-white/[0.07] px-4 py-3 text-xs space-y-0.5">
+              <p className="font-extrabold text-[#E4E4EA]">أنفق اليوم</p>
+              <p className="text-[#9A9AA6] tabular-nums">
+                {formatNum(todaySpent)} من الرصيد اليوم. يمكن استخدام التذكارات المملوكة في ملفات علاقاتك.
+              </p>
+            </div>
+
+            {/* Category Selector Chips: حقيبة، زهرة، خاتم، ساعة */}
+            <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+              {KEEPSAKE_CATEGORY_TABS.map((cat) => {
+                const active = keepsakeCat === cat.id;
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setKeepsakeCat(cat.id)}
+                    className={`min-h-[36px] px-4 rounded-full text-xs font-extrabold transition-all cursor-pointer shrink-0 ${
+                      active
+                        ? 'bg-[#2DD4BF]/15 text-[#2DD4BF] border border-[#2DD4BF]'
+                        : 'bg-[#16161B] text-[#9A9AA6] border border-white/[0.08] hover:text-white'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center justify-between px-0.5">
+              <h3 className="text-sm font-black text-white">شراء بالرصيد</h3>
+              <span className="text-[11px] font-bold text-[#8E8E9B] tabular-nums">
+                المملوكة: {ownedKeepsakes.length} تذكار
+              </span>
+            </div>
+
+            {/* 3-Column Keepsake Grid matching Video 1 */}
+            <div className="grid grid-cols-3 sm:grid-cols-4 gap-2.5">
+              {displayedKeepsakes.map((ks) => {
+                const owned = ownedIds.has(ks.id);
+                const busy = busyId === ks.id;
+                return (
+                  <div
+                    key={ks.id}
+                    className="rounded-2xl bg-[#16161C] border border-white/[0.07] p-2 flex flex-col items-center text-center gap-2 hover:border-[#2DD4BF]/40 transition-colors"
+                  >
+                    {/* Dark Starlight Keepsake Frame */}
+                    <div className="w-full aspect-square rounded-xl bg-[radial-gradient(circle_at_center,rgba(255,255,255,0.08),rgba(11,11,15,0.95))] border border-white/[0.05] flex items-center justify-center relative overflow-hidden p-1.5">
+                      <KeepsakeArtwork keepsake={ks} level={15} size="md" />
+                    </div>
+
+                    <div className="w-full space-y-0.5 px-0.5">
+                      <p className="text-[11px] font-extrabold text-white truncate" title={ks.name}>
+                        {ks.name}
+                      </p>
+                      <p className="text-[11px] font-bold text-[#9A9AA6] tabular-nums">{ks.grade}</p>
+                      <p className="text-xs font-black text-white tabular-nums">
+                        {formatNum(ks.price)}
+                      </p>
+                    </div>
+
+                    {owned ? (
+                      <div className="w-full min-h-[34px] rounded-xl bg-white/[0.08] border border-[#2DD4BF]/40 text-[#2DD4BF] text-[11px] font-black inline-flex items-center justify-center gap-1">
+                        <Check className="w-3.5 h-3.5" />
+                        <span>مملوك</span>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleBuyKeepsake(ks)}
+                        className="w-full min-h-[34px] rounded-xl bg-[#2DD4BF] hover:bg-[#5EEAD4] text-[#08201E] text-xs font-black cursor-pointer active:scale-[0.97] transition-all disabled:opacity-50"
+                      >
+                        {busy ? '...' : 'شراء'}
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ) : (
+          <>
+            {/* Interactive Live Identity Preview Studio: Avatar Frame + Name Card + Entry Effect */}
+            <div className="rounded-3xl bg-gradient-to-b from-[#171722] to-[#111117] border border-white/[0.1] p-4 space-y-3.5 shadow-[0_14px_34px_rgba(0,0,0,0.45)]">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-2">
+                  <span className="w-7 h-7 rounded-xl bg-[#2DD4BF]/15 border border-[#2DD4BF]/35 text-[#2DD4BF] flex items-center justify-center">
+                    <Eye className="w-3.5 h-3.5" />
+                  </span>
+                  <div>
+                    <p className="text-xs font-black text-white">معاينة حية على صورتك واسمك</p>
+                    <p className="text-[10px] text-[#9A9AA6]">
+                      اضغط على أي تأثير دخول بالأسفل لتجربته فوراً قبل الشراء
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewSpeaking((v) => !v)}
+                    className={`min-h-[30px] px-2.5 rounded-xl border text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                      previewSpeaking
+                        ? 'bg-[#2DD4BF]/15 border-[#2DD4BF]/45 text-[#2DD4BF]'
+                        : 'bg-white/[0.05] border-white/10 text-[#9A9AA6] hover:text-white'
+                    }`}
+                  >
+                    {previewSpeaking ? (
+                      <Volume2 className="w-3.5 h-3.5" />
+                    ) : (
+                      <VolumeX className="w-3.5 h-3.5" />
+                    )}
+                    <span>الموجات</span>
+                  </button>
+
+                  {isPreviewDirty && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPreviewEntryId(profile.activeEntryEffectId || '');
+                        setPreviewVipLevel(myVip);
+                        setFocusedItemId(null);
+                      }}
+                      className="min-h-[30px] px-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-[11px] font-bold text-[#F5DE9A] cursor-pointer"
+                    >
+                      استعادة
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* 1. User Avatar + Name Card Preview */}
+              <div className="rounded-2xl bg-[#0B0B10]/85 border border-white/[0.07] p-3.5 flex items-center gap-4">
+                <div className="p-1.5 shrink-0">
+                  <GoldAvatar
+                    url={profile.avatarUrl}
+                    name={profile.displayName}
+                    size="lg"
+                    vipLevel={previewVipLevel}
+                    isSpeaking={previewSpeaking}
+                    speakingIntensity={72}
+                  />
+                </div>
+
+                <div className="min-w-0 flex-1 space-y-2">
+                  {/* Live VIP Name Card (بطاقة الاسم) */}
+                  <div
+                    className="rounded-2xl px-3 py-2 border border-white/[0.08]"
+                    style={
+                      previewNameBubbleStyle || {
+                        background:
+                          'linear-gradient(135deg, rgba(255,255,255,0.06), rgba(255,255,255,0.02))',
+                      }
+                    }
+                  >
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <VipUsername
+                        name={profile.displayName}
+                        vipLevel={previewVipLevel}
+                        className="font-extrabold text-sm sm:text-base"
+                      />
+                      <VipBadge level={previewVipLevel} size="sm" />
+                    </div>
+                    <p className="text-[10px] text-[#9A9AA6] tabular-nums mt-0.5 truncate">
+                      ID {formatPublicId(profile.publicId)} ·{' '}
+                      {previewEntryItem ? previewEntryItem.name : 'الدخول الافتراضي'}
+                    </p>
+                  </div>
+
+                  {/* Quick Name Card Tier Preview Selector */}
+                  <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                    <span className="text-[10px] font-bold text-[#8E8E9B] shrink-0">
+                      بطاقة الاسم:
+                    </span>
+                    {[
+                      { lvl: myVip, label: myVip > 0 ? `مستواي V${myVip}` : 'الأساسي' },
+                      { lvl: 4, label: 'V4' },
+                      { lvl: 9, label: 'V9' },
+                      { lvl: 12, label: 'V12' },
+                      { lvl: 14, label: 'V14' },
+                      { lvl: 18, label: 'V18' },
+                      { lvl: 19, label: 'V19' },
+                      { lvl: 20, label: 'V20' },
+                      { lvl: 21, label: 'V21' },
+                    ]
+                      .filter((opt, idx, arr) => arr.findIndex((o) => o.lvl === opt.lvl) === idx)
+                      .map((opt) => (
+                        <button
+                          key={opt.lvl}
+                          type="button"
+                          onClick={() => setPreviewVipLevel(opt.lvl)}
+                          className={`px-2 py-0.5 rounded-lg text-[10px] font-black border shrink-0 cursor-pointer transition-colors ${
+                            previewVipLevel === opt.lvl
+                              ? 'bg-[#F5B82E]/20 border-[#F5B82E]/60 text-[#F5DE9A]'
+                              : 'bg-white/[0.04] border-white/[0.08] text-[#9A9AA6] hover:text-white'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* 2. Live Animated Entry Effect Preview Banner */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2 px-0.5">
+                  <span className="text-[11px] font-bold text-[#9A9AA6] inline-flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-[#F5B82E]" />
+                    <span>
+                      معاينة تأثير الدخول:{' '}
+                      <strong className="text-white">
+                        {previewEntryItem ? previewEntryItem.name : 'الدخول الافتراضي'}
+                      </strong>
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setEntryReplayNonce((n) => n + 1)}
+                    className="text-[11px] font-extrabold text-[#2DD4BF] hover:text-[#5EEAD4] inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>تجربة الدخول</span>
+                  </button>
+                </div>
+
+                <div
+                  key={`${previewEntryId}_${entryReplayNonce}`}
+                  className="relative w-full overflow-hidden rounded-[20px] p-[1px] shadow-[0_10px_28px_rgba(0,0,0,0.5)] animate-[stageCardIn_280ms_ease-out]"
+                  style={{ background: entryBorderGradient }}
+                >
+                  <div className="relative flex items-center justify-between gap-3 rounded-[19px] bg-[#0B0B10]/94 px-3.5 py-2.5 backdrop-blur-xl">
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 bg-gradient-to-l from-white/[0.11] via-transparent to-transparent"
+                    />
+                    <div className="relative flex items-center gap-2.5 min-w-0">
+                      <GoldAvatar
+                        url={profile.avatarUrl}
+                        name={profile.displayName}
+                        size="sm"
+                        vipLevel={previewVipLevel}
+                      />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 text-[10px] font-black tracking-wide text-[#F5DE9A]">
+                          {isMeteorPreview ? (
+                            <>
+                              <Flame className="w-3.5 h-3.5 text-[#FF7A45]" />
+                              <span>دخول الشهاب الملكي</span>
+                            </>
+                          ) : isFalconPreview ? (
+                            <>
+                              <Crown className="w-3.5 h-3.5 text-[#F5B82E]" />
+                              <span>دخول الصقر الذهبي</span>
+                            </>
+                          ) : (
+                            <>
+                              <Sparkles className="w-3.5 h-3.5 text-[#2DD4BF]" />
+                              <span>انضمام مميز إلى الـ Room</span>
+                            </>
+                          )}
+                        </div>
+                        <div className="text-xs font-extrabold text-white truncate">
+                          <VipUsername name={profile.displayName} vipLevel={previewVipLevel} />
+                        </div>
+                      </div>
+                    </div>
+                    {previewVipLevel > 0 && <VipBadge level={previewVipLevel} size="sm" />}
+                  </div>
+                </div>
+              </div>
+
+              {/* 3. Direct Buy / Equip Bar for Currently Previewed Store Item */}
+              {focusedItem && (
+                <div className="pt-2 border-t border-white/[0.07] flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-xs font-black text-white truncate">{focusedItem.name}</p>
+                    <p className="text-[11px] font-bold text-[#F5B82E] tabular-nums">
+                      {ownedIds.has(focusedItem.id)
+                        ? 'مملوك في خزانتك'
+                        : `${formatNum(focusedItem.price)} عملة`}
+                    </p>
+                  </div>
+                  {ownedIds.has(focusedItem.id) ? (
+                    <button
+                      type="button"
+                      disabled={busyId === focusedItem.id}
+                      onClick={() => void handleEquip(focusedItem)}
+                      className="min-h-[38px] px-4 rounded-xl bg-[#2DD4BF]/18 border border-[#2DD4BF]/55 text-[#2DD4BF] text-xs font-black shrink-0 cursor-pointer"
+                    >
+                      {(focusedItem.category === 'frame'
+                        ? profile.activeFrameId === focusedItem.id
+                        : profile.activeEntryEffectId === focusedItem.id)
+                        ? 'إلغاء التفعيل'
+                        : 'تفعيل الآن'}
+                    </button>
+                  ) : (
+                    <GoldButton
+                      size="sm"
+                      disabled={busyId === focusedItem.id}
+                      onClick={() => void handleBuy(focusedItem)}
+                    >
+                      {busyId === focusedItem.id
+                        ? 'جاري الشراء...'
+                        : `شراء وتفعيل (${formatNum(focusedItem.price)})`}
+                    </GoldButton>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {tab === 'decorations' && ownedKeepsakes.length > 0 && (
+              <div className="bg-[#16161B] border border-[#F5B82E]/25 rounded-2xl p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-black text-[#F5DE9A]">
+                    التذكارات المملوكة ({ownedKeepsakes.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setTab('keepsakes')}
+                    className="text-[11px] font-bold text-[#2DD4BF] cursor-pointer hover:underline"
+                  >
+                    المزيد في المتجر
+                  </button>
+                </div>
+                <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                  {ownedKeepsakes.map((ks) => (
+                    <div
+                      key={ks.id}
+                      className="shrink-0 w-24 rounded-xl bg-[#101015] border border-white/[0.06] p-2 text-center space-y-1"
+                    >
+                      <KeepsakeArtwork keepsake={ks} level={15} size="sm" className="mx-auto" />
+                      <p className="text-[10px] font-bold text-white truncate">{ks.name}</p>
+                      <span className="text-[9px] font-bold text-[#2DD4BF]">{ks.grade}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {displayedItems.length === 0 ? (
+              <div className="py-14 text-center bg-[#16161B] border border-white/[0.06] rounded-3xl space-y-2.5">
+                <Sparkles className="w-10 h-10 text-[#2DD4BF]/60 mx-auto" />
+                <p className="text-sm font-bold text-white">
+                  {tab === 'decorations' ? 'لم تقتنِ أي زينة بعد' : 'لا توجد عناصر متاحة'}
+                </p>
+                {tab === 'decorations' && (
+                  <button
+                    type="button"
+                    onClick={() => setTab('store')}
+                    className="text-xs font-extrabold text-[#2DD4BF] inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <span>تصفح المتجر الآن</span>
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {displayedItems.map((item) => {
+                  const owned = ownedIds.has(item.id);
+                  const equipped = profile.activeEntryEffectId === item.id;
+                  const isPreviewed = previewEntryId === item.id;
+
+                  return (
+                    <div
+                      key={item.id}
+                      onClick={() => {
+                        setPreviewEntryId(item.id);
+                        setFocusedItemId(item.id);
+                        setEntryReplayNonce((n) => n + 1);
+                      }}
+                      className={`bg-[#16161B] border rounded-2xl p-4 flex flex-col justify-between gap-3.5 transition-colors cursor-pointer ${
+                        isPreviewed
+                          ? 'border-[#2DD4BF]/70 shadow-[0_0_20px_rgba(45,212,191,0.12)]'
+                          : 'border-white/[0.07] hover:border-white/20'
+                      }`}
+                    >
+                      <div className="flex items-start gap-3">
+                        <div
+                          style={{ backgroundColor: `${item.accentHex}1A`, color: item.accentHex }}
+                          className="w-14 h-14 rounded-2xl flex items-center justify-center shrink-0 border border-white/[0.06]"
+                        >
+                          {item.id === 'entry_royal_meteor' ? (
+                            <Flame className="w-6 h-6" />
+                          ) : (
+                            <Crown className="w-6 h-6" />
+                          )}
+                        </div>
+
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span style={{ color: item.accentHex }} className="text-[11px] font-extrabold">
+                              تأثير دخول
+                            </span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {isPreviewed && (
+                                <span className="px-1.5 py-0.5 rounded-md bg-[#2DD4BF]/15 text-[#2DD4BF] text-[9px] font-black">
+                                  تحت المعاينة
+                                </span>
+                              )}
+                              <span className="text-xs font-black text-[#F5B82E] tabular-nums">
+                                {formatNum(item.price)}
+                              </span>
+                            </div>
+                          </div>
+                          <h4 className="font-extrabold text-sm text-white mt-0.5">{item.name}</h4>
+                          <p className="text-xs text-[#8E8E9B] mt-1 leading-relaxed">
+                            {item.description}
+                          </p>
+                        </div>
+                      </div>
+
+                      {owned ? (
+                        <button
+                          type="button"
+                          disabled={busyId === item.id}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleEquip(item);
+                          }}
+                          className={`min-h-[42px] w-full rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 border cursor-pointer ${
+                            equipped
+                              ? 'bg-[#2DD4BF]/20 border-[#2DD4BF]/60 text-[#2DD4BF]'
+                              : 'bg-[#111116] border-white/10 text-white hover:border-white/25'
+                          }`}
+                        >
+                          {equipped && <Check className="w-4 h-4" />}
+                          <span>{equipped ? 'مُفعّل (إلغاء)' : 'تفعيل الزينة'}</span>
+                        </button>
+                      ) : (
+                        <div onClick={(e) => e.stopPropagation()}>
+                          <GoldButton
+                            size="sm"
+                            disabled={busyId === item.id}
+                            onClick={() => void handleBuy(item)}
+                            className="w-full"
+                          >
+                            {busyId === item.id ? 'جاري الشراء...' : 'شراء وتفعيل'}
+                          </GoldButton>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </PushSubView>
+  );
+};

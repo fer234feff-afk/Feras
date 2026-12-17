@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>FFF KSA — الصفحة الشخصية</title>
+<link href="https://fonts.googleapis.com/css2?family=Alexandria:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#0e0d12;--s:#1c1b21;--mute:#8e8c96;--teal:#62d0c3;color-scheme:dark}
+*{box-sizing:border-box;margin:0;padding:0;font-family:Alexandria,system-ui,sans-serif}
+[hidden]{display:none!important}
+body{background:var(--bg);color:#fff}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
+button:active{opacity:.6}
+:focus-visible{outline:2px solid var(--teal)}
+#page{max-width:480px;margin:auto;padding-bottom:calc(30px + env(safe-area-inset-bottom))}
+#cover{height:280px;background:radial-gradient(circle at 50% 36%,#eee 0 34px,#aaa5 38px,transparent 90px),linear-gradient(#222,#555 38%,#111 70%,#000);background-size:cover;background-position:center;position:relative}
+#close{position:absolute;top:calc(14px + env(safe-area-inset-top));right:14px;width:42px;height:42px;border-radius:50%;background:#0007;font-size:20px}
+.body{padding:0 16px}
+.av{display:grid;place-items:center;flex:none;width:60px;height:60px;border-radius:50%;font-weight:600;font-size:20px;background:linear-gradient(150deg,hsl(var(--h) 25% 45%),hsl(var(--h) 30% 16%));background-size:cover;background-position:center}
+#me{width:100px;height:100px;font-size:36px;border:3px solid var(--bg);margin-top:-52px;position:relative}
+h1{font-size:24px;margin-top:14px;display:flex;gap:8px;align-items:center}
+h1 span{background:linear-gradient(90deg,#f5a04a,#ec4e8f,#9b6bf0);-webkit-background-clip:text;background-clip:text;color:transparent}
+h1 i{font-style:normal;font-size:12px;background:#3f8cd8;border-radius:50%;width:22px;height:22px;display:grid;place-items:center}
+#id{display:flex;gap:8px;align-items:center;font-size:24px;font-weight:600;color:var(--mute);margin-top:6px}
+#id b{font-size:11px;background:var(--teal);color:#fff;border-radius:20px;padding:2px 9px}
+#id small{font-size:12px}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}
+.chips span{background:var(--s);border-radius:30px;padding:6px 14px;font-size:12px;color:#ccc}
+#bio{font-size:14px;overflow-wrap:anywhere}
+.stats{display:flex;gap:28px;margin:16px 0 4px}
+.stats div{font-size:12px;color:var(--mute)}
+.stats b{display:block;font-size:18px;color:#fff}
+.actions{display:flex;gap:10px;margin:14px 0}
+.actions button{flex:1;padding:11px;border-radius:30px;background:var(--s);font-weight:600;font-size:14px}
+.actions .primary{background:var(--teal);color:#06211e}
+.tabs{display:flex;gap:28px;margin:18px 0 8px}
+.tabs button{padding-bottom:8px;color:var(--mute);border-bottom:3px solid transparent;font-weight:600}
+.tabs [aria-selected=true]{color:#fff;border-color:var(--teal)}
+h2{display:flex;gap:10px;font-size:16px;margin:18px 0 12px}
+h2 small{color:var(--mute);font-weight:400;margin-inline-start:auto}
+.strip{display:flex;gap:14px;overflow-x:auto}
+.item{flex:none;width:76px;display:flex;flex-direction:column;align-items:center;gap:6px;font-size:12px;text-align:center}
+.item em{font-style:normal;color:var(--teal);font-size:11px}
+.item small{color:var(--mute);font-size:11px}
+.sq .av{border-radius:18px;width:72px;height:72px}
+.empty{text-align:center;color:var(--mute);padding:50px 0}
+.moment{background:var(--s);border-radius:16px;padding:14px;margin-bottom:10px;font-size:14px;overflow-wrap:anywhere;position:relative}
+.moment small{display:block;color:var(--mute);font-size:11px;margin-top:8px}
+.moment .del{position:absolute;top:8px;left:8px;color:var(--mute);font-size:16px;padding:4px 8px}
+.add{width:100%;padding:12px;border-radius:14px;border:1px dashed var(--teal)!important;color:var(--teal);margin-bottom:12px;font-weight:600}
+dialog{margin:auto;background:var(--s);color:#fff;border:0;border-radius:20px;padding:20px;width:min(92vw,420px)}
+dialog::backdrop{background:#000a}
+dialog h3{font-size:17px;margin-bottom:6px}
+dialog label{display:block;font-size:12px;color:var(--mute);margin:12px 0 4px}
+dialog input,dialog textarea{width:100%;background:var(--bg);color:#fff;border:1px solid #333;border-radius:12px;padding:10px;font-size:14px}
+dialog textarea{min-height:90px;resize:vertical}
+.row{display:flex;gap:10px;margin-top:18px}
+.row button{flex:1;padding:11px;border-radius:30px;background:#2a2930;font-weight:600}
+.row .primary{background:var(--teal);color:#06211e}
+#toast{position:fixed;bottom:calc(24px + env(safe-area-inset-bottom));left:50%;transform:translate(-50%,20px);background:#2a2930;padding:10px 18px;border-radius:30px;font-size:13px;opacity:0;transition:.25s;pointer-events:none;z-index:99}
+#toast.show{opacity:1;transform:translate(-50%,0)}
+</style>
+</head>
+<body>
+<div id="page">
+  <div id="cover"><button id="close" aria-label="إغلاق">✕</button></div>
+  <div class="body">
+    <div class="av" id="me"></div>
+    <h1><span id="name"></span><i id="ok">✓</i></h1>
+    <button id="id"></button>
+    <div class="chips" id="chips"></div>
+    <p id="bio"></p>
+    <div class="stats" id="stats"></div>
+    <div class="actions">
+      <button class="primary" id="follow"></button>
+      <button id="msg">رسالة</button>
+      <button id="edit">تعديل</button>
+    </div>
+    <div class="tabs" role="tablist">
+      <button role="tab" data-t="moments">اللحظات</button>
+      <button role="tab" data-t="about">نبذة</button>
+    </div>
+    <div id="content"></div>
+  </div>
+</div>
+
+<dialog id="editDlg">
+  <h3>تعديل الملف الشخصي</h3>
+  <label for="fName">الاسم</label>
+  <input id="fName" maxlength="24">
+  <label for="fBio">النبذة</label>
+  <textarea id="fBio" maxlength="200"></textarea>
+  <label for="fImg">صورة الشخصية</label>
+  <input id="fImg" type="file" accept="image/*">
+  <label for="fCover">صورة الغلاف</label>
+  <input id="fCover" type="file" accept="image/*">
+  <div class="row"><button id="editCancel">إلغاء</button><button class="primary" id="editSave">حفظ</button></div>
+</dialog>
+
+<dialog id="momentDlg">
+  <h3>لحظة جديدة</h3>
+  <label for="fMoment">اكتب لحظتك</label>
+  <textarea id="fMoment" maxlength="300"></textarea>
+  <div class="row"><button id="momCancel">إلغاء</button><button class="primary" id="momSave">نشر</button></div>
+</dialog>
+
+<div id="toast" role="status"></div>
+
+<script>
+const KEY='fff_profile_v1';
+let user={name:'اسمك',id:'100001',h:220,img:'',cover:'',verified:true,chips:['👤','🇸🇦','78 يوم','VIP 17','✦ 9'],bio:'اكتب نبذتك هنا',moments:[],
+followers:0,following:0,visitors:0,followed:false,
+relations:[['أبو فهد',6],['ريم',3],['سلطان',7],['خالد',4],['نورة',2]],
+supporters:[['سعود','269,624'],['فيصل','106,449'],['منيرة','101,087'],['تركي','83,980']],
+rooms:['مجلس FFF','الديوانية','سهرة','طرب','بلوت']};
+try{const s=JSON.parse(localStorage.getItem(KEY));if(s)Object.assign(user,s)}catch(e){}
+let tab='about',tt;
+const $=id=>document.getElementById(id);
+const el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
+const fmt=n=>Number(n||0).toLocaleString('en-US');
+function emit(type,data={}){const d={type,...data};dispatchEvent(new CustomEvent('fff',{detail:d}));window.ReactNativeWebView?.postMessage(JSON.stringify(d));window.flutter_inappwebview?.callHandler('fff',d)}
+function save(){try{localStorage.setItem(KEY,JSON.stringify(user))}catch(e){toast('تعذر الحفظ، المساحة ممتلئة')}}
+function toast(m){const t=$('toast');t.textContent=m;t.classList.add('show');clearTimeout(tt);tt=setTimeout(()=>t.classList.remove('show'),2000)}
+const image=(e,url)=>{e.style.backgroundImage=url?`url("${url.startsWith('data:')?url:encodeURI(url)}")`:''};
+function readImage(file,max,cb){
+  const r=new FileReader();
+  r.onload=()=>{const im=new Image();
+    im.onload=()=>{const k=Math.min(1,max/Math.max(im.width,im.height

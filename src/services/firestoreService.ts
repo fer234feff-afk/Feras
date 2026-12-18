@@ -1888,6 +1888,81 @@ export async function addMomentComment(momentId: string, profile: UserProfile, t
   }
 }
 
+export async function createStory(params: {
+  profile: UserProfile;
+  text: string;
+  imageUrl?: string;
+  bgStyle: 'obsidian' | 'gold' | 'teal' | 'crimson' | 'royal' | 'sunset';
+}): Promise<string> {
+  const cleanImage = String(params.imageUrl || '').trim();
+  if (cleanImage) {
+    const validImg =
+      cleanImage.length <= 350000 &&
+      /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(cleanImage);
+    if (!validImg) {
+      throw new Error('صيغة الصورة غير مدعومة أو حجمها كبير جداً.');
+    }
+  }
+  const cleanText = cleanStr(params.text, 240, '');
+  if (!cleanText && !cleanImage) {
+    throw new Error('أضف نصاً أو صورة لنشر القصة.');
+  }
+  const storyId = makeDocId('story');
+  const expiresAtMs = Date.now() + 24 * 60 * 60 * 1000;
+  try {
+    await setDoc(doc(db, 'stories', storyId), {
+      authorId: params.profile.id,
+      authorName: cleanStr(params.profile.displayName, 40, 'عضو'),
+      authorAvatar: cleanStr(params.profile.avatarUrl, 350000, ''),
+      authorVipLevel: vipLevelFor(params.profile.vipPoints),
+      authorFrameId: cleanStr(params.profile.activeFrameId, 64, ''),
+      text: cleanText,
+      imageUrl: cleanImage,
+      bgStyle: params.bgStyle,
+      viewsCount: 0,
+      expiresAtMs,
+      createdAt: serverTimestamp(),
+    });
+    return storyId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, 'stories');
+  }
+}
+
+export async function deleteStory(storyId: string): Promise<void> {
+  if (!storyId) return;
+  try {
+    const viewsSnap = await getDocs(query(collection(db, 'stories', storyId, 'views'), limit(200))).catch(
+      () => null
+    );
+    const refs: Array<ReturnType<typeof doc>> = [];
+    if (viewsSnap) viewsSnap.docs.forEach((d) => refs.push(d.ref));
+    refs.push(doc(db, 'stories', storyId));
+    await commitDeletesInBatches(refs);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `stories/${storyId}`);
+  }
+}
+
+export async function recordStoryView(storyId: string, uid: string): Promise<void> {
+  if (!storyId || !uid) return;
+  const storyRef = doc(db, 'stories', storyId);
+  const viewRef = doc(db, 'stories', storyId, 'views', uid);
+  try {
+    await runTransaction(db, async (tx) => {
+      const sSnap = await tx.get(storyRef);
+      if (!sSnap.exists()) return;
+      const vSnap = await tx.get(viewRef);
+      if (vSnap.exists()) return;
+      const curViews = (sSnap.data().viewsCount as number) || 0;
+      tx.set(viewRef, { userId: uid, createdAt: serverTimestamp() });
+      tx.update(storyRef, { viewsCount: curViews + 1 });
+    });
+  } catch {
+    // Non-blocking story view tracking
+  }
+}
+
 export async function sendFriendRequest(me: UserProfile, target: UserProfile): Promise<void> {
   if (me.id === target.id) return;
   const fid = pairId(me.id, target.id);
@@ -1984,14 +2059,50 @@ export interface DirectMessageReplyInput {
   text: string;
 }
 
+export interface DirectMessageMediaInput {
+  mediaType: 'image' | 'sticker';
+  mediaUrl?: string;
+  stickerId?: string;
+  previewLabel?: string;
+}
+
 export async function sendDirectMessage(
   conversationId: string,
   senderId: string,
   text: string,
-  replyTo?: DirectMessageReplyInput | null
+  replyTo?: DirectMessageReplyInput | null,
+  media?: DirectMessageMediaInput | null
 ): Promise<void> {
-  const cleanText = cleanStr(text, 1000, '');
+  const isImage = media?.mediaType === 'image';
+  const isSticker = media?.mediaType === 'sticker';
+  const cleanMediaUrl = isImage ? String(media?.mediaUrl || '').trim() : '';
+  const cleanStickerId = isSticker
+    ? String(media?.stickerId || '')
+        .replace(/[^a-zA-Z0-9_-]/g, '')
+        .slice(0, 48)
+    : '';
+
+  if (isImage) {
+    const isSafeUrl =
+      cleanMediaUrl.length > 10 &&
+      cleanMediaUrl.length <= 350000 &&
+      (/^data:image\/(jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(cleanMediaUrl) ||
+        /^https:\/\/.+/.test(cleanMediaUrl));
+    if (!isSafeUrl) {
+      throw new Error('صيغة الصورة غير مدعومة أو حجمها كبير جداً.');
+    }
+  } else if (isSticker && !cleanStickerId) {
+    return;
+  }
+
+  const fallbackText = isImage
+    ? '📷 صورة'
+    : isSticker
+      ? cleanStr(media?.previewLabel || 'ملصق', 80, 'ملصق')
+      : '';
+  const cleanText = cleanStr(text, 1000, fallbackText);
   if (!cleanText) return;
+
   const convRef = doc(db, 'conversations', conversationId);
   const msgRef = doc(db, 'conversations', conversationId, 'messages', makeDocId('dm'));
   const payload: Record<string, unknown> = {
@@ -1999,6 +2110,13 @@ export async function sendDirectMessage(
     text: cleanText,
     createdAt: serverTimestamp(),
   };
+  if (isImage) {
+    payload.mediaType = 'image';
+    payload.mediaUrl = cleanMediaUrl;
+  } else if (isSticker) {
+    payload.mediaType = 'sticker';
+    payload.stickerId = cleanStickerId;
+  }
   if (replyTo?.id) {
     const cleanReplyId = replyTo.id.replace(/[^a-zA-Z0-9_\-]/g, '').slice(0, 128);
     const cleanReplyName = cleanStr(replyTo.senderName, 40, 'عضو');
@@ -2009,11 +2127,20 @@ export async function sendDirectMessage(
       payload.replyToText = cleanReplyText;
     }
   }
+  const previewText = isImage
+    ? media?.previewLabel === '✨ ملصق'
+      ? '✨ ملصق'
+      : text.trim()
+        ? `📷 ${cleanText}`
+        : '📷 صورة'
+    : isSticker
+      ? `✨ ${cleanText}`
+      : cleanText;
   try {
     const batch = writeBatch(db);
     batch.set(msgRef, payload);
     batch.update(convRef, {
-      lastMessage: cleanText.slice(0, 500),
+      lastMessage: previewText.slice(0, 500),
       lastSenderId: senderId,
       updatedAt: serverTimestamp(),
     });
@@ -2518,7 +2645,13 @@ export async function deleteClub(clubId: string): Promise<void> {
   }
 }
 
-export async function startRoomPk(roomId: string, teamAName: string, teamBName: string): Promise<void> {
+export async function startRoomPk(
+  roomId: string,
+  teamAName: string,
+  teamBName: string,
+  durationSec = 300
+): Promise<void> {
+  const safeDuration = Math.max(60, Math.min(600, Math.round(durationSec)));
   try {
     await setDoc(doc(db, 'voiceRooms', roomId, 'pk', 'current'), {
       roomId,
@@ -2527,7 +2660,7 @@ export async function startRoomPk(roomId: string, teamAName: string, teamBName: 
       teamBName: cleanStr(teamBName, 30, 'الفريق الملكي'),
       teamAScore: 0,
       teamBScore: 0,
-      endsAtMs: Date.now() + 5 * 60 * 1000,
+      endsAtMs: Date.now() + safeDuration * 1000,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {

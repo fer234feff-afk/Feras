@@ -39,7 +39,17 @@ import {
 import { AuthGate } from './components/auth/AuthGate';
 import { ExploreView } from './components/explore/ExploreView';
 import { MomentsView } from './components/explore/MomentsView';
-import { ErrorBoundary, GoldAvatar, ToastProvider, VipBadge, VipUsername, useToast } from './components/ui/LuxUI';
+import {
+  BottomSheetModal,
+  ErrorBoundary,
+  GoldAvatar,
+  GoldButton,
+  SecondaryButton,
+  ToastProvider,
+  VipBadge,
+  VipUsername,
+  useToast,
+} from './components/ui/LuxUI';
 import { OfflineIndicator, PWAInstallButton } from './components/ui/PWAInstallButton';
 
 const MessagesView = lazy(() =>
@@ -72,7 +82,6 @@ type MainTab = 'messages' | 'explore' | 'moments' | 'rooms' | 'me';
 const AppContent: React.FC = () => {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
-  const [emailVerified, setEmailVerified] = useState(false);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [wallet, setWallet] = useState<WalletData | null>(null);
   const [blockedList, setBlockedList] = useState<UserBlock[]>([]);
@@ -82,6 +91,9 @@ const AppContent: React.FC = () => {
   const [tab, setTab] = useState<MainTab>('explore');
   const [activeRoom, setActiveRoom] = useState<VoiceRoom | null>(null);
   const [roomMinimized, setRoomMinimized] = useState(false);
+  const [pendingDeepLinkRoom, setPendingDeepLinkRoom] = useState<VoiceRoom | null>(null);
+  const [deepLinkPassword, setDeepLinkPassword] = useState('');
+  const [joiningDeepLink, setJoiningDeepLink] = useState(false);
 
   const [inspectUserId, setInspectUserId] = useState<string | null>(null);
   const [adminOpen, setAdminOpen] = useState(false);
@@ -90,40 +102,38 @@ const AppContent: React.FC = () => {
 
   const { showToast } = useToast();
 
+  // Capture ?room= immediately on load so it survives login/guest sign-in flow
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const rawRoomId = (params.get('room') || '').trim();
+    if (!rawRoomId) return;
+    if (/^[a-zA-Z0-9_-]{1,128}$/.test(rawRoomId)) {
+      try {
+        sessionStorage.setItem('fff_pending_room_id', rawRoomId);
+      } catch {
+        // ignore storage restrictions
+      }
+    }
+    params.delete('room');
+    const cleanQuery = params.toString();
+    const cleanUrl = `${window.location.pathname}${cleanQuery ? `?${cleanQuery}` : ''}${window.location.hash}`;
+    window.history.replaceState({}, '', cleanUrl);
+  }, []);
+
   // Auth Readiness Gate
   useEffect(() => {
     let active = true;
-    const rawGuest = typeof window !== 'undefined' ? localStorage.getItem('fff_guest_profile') : null;
-    if (rawGuest) {
-      try {
-        const p = JSON.parse(rawGuest) as UserProfile;
-        setProfile(p);
-        const rawWallet = localStorage.getItem('fff_guest_wallet');
-        if (rawWallet) {
-          setWallet(JSON.parse(rawWallet) as WalletData);
-        } else {
-          setWallet({
-            userId: p.id,
-            balance: 1000,
-            subscriptionTier: 'none',
-            subscriptionExpiresAtMs: 0,
-            lastDailyClaimDate: '',
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
-          });
-        }
-        if (active) setAuthReady(true);
-        return;
-      } catch {
-        // fallback to normal auth
-      }
+    try {
+      localStorage.removeItem('fff_guest_profile');
+      localStorage.removeItem('fff_guest_wallet');
+    } catch {
+      // ignore
     }
 
     const unsub = onAuthStateChanged(auth, async (u) => {
       if (!active) return;
       setUser(u);
-      const verified = Boolean(u?.emailVerified);
-      setEmailVerified(verified);
       if (u) {
         try {
           await ensureUserInitialized(u);
@@ -156,17 +166,17 @@ const AppContent: React.FC = () => {
 
   // Recover user initialization automatically if client started offline
   useEffect(() => {
-    if (!authReady || !user || !emailVerified || profile) return;
+    if (!authReady || !user || profile) return;
     const handleOnline = () => {
       void ensureUserInitialized(user).catch(() => {});
     };
     window.addEventListener('online', handleOnline);
     return () => window.removeEventListener('online', handleOnline);
-  }, [authReady, user, emailVerified, profile]);
+  }, [authReady, user, profile]);
 
   // Live Profile, Wallet, Blocks & Unread Counters
   useEffect(() => {
-    if (!authReady || !user || !emailVerified) return;
+    if (!authReady || !user) return;
     const uid = user.uid;
 
     const unsubProfile = onSnapshot(
@@ -230,7 +240,7 @@ const AppContent: React.FC = () => {
       unsubNotifs();
       unsubGifts();
     };
-  }, [authReady, user, emailVerified]);
+  }, [authReady, user]);
 
   const blockedIds = useMemo(() => new Set(blockedList.map((b) => b.blockedId)), [blockedList]);
   const unreadTotal = unreadNotifCount + unclaimedGiftCount;
@@ -271,15 +281,19 @@ const AppContent: React.FC = () => {
   const deepLinkHandledRef = useRef(false);
   useEffect(() => {
     if (!profile || deepLinkHandledRef.current || typeof window === 'undefined') return;
-    const params = new URLSearchParams(window.location.search);
-    const targetRoomId = (params.get('room') || '').trim();
-    if (!targetRoomId) return;
+    let targetRoomId = '';
+    try {
+      targetRoomId = (sessionStorage.getItem('fff_pending_room_id') || '').trim();
+      if (targetRoomId) sessionStorage.removeItem('fff_pending_room_id');
+    } catch {
+      // ignore
+    }
+    if (!targetRoomId) {
+      const params = new URLSearchParams(window.location.search);
+      targetRoomId = (params.get('room') || '').trim();
+    }
+    if (!targetRoomId || !/^[a-zA-Z0-9_-]{1,128}$/.test(targetRoomId)) return;
     deepLinkHandledRef.current = true;
-
-    params.delete('room');
-    const cleanQuery = params.toString();
-    const cleanUrl = `${window.location.pathname}${cleanQuery ? `?${cleanQuery}` : ''}${window.location.hash}`;
-    window.history.replaceState({}, '', cleanUrl);
 
     void (async () => {
       try {
@@ -289,6 +303,11 @@ const AppContent: React.FC = () => {
           return;
         }
         const roomData = { ...(snap.data() as Omit<VoiceRoom, 'id'>), id: snap.id };
+        if (roomData.isPrivate && roomData.ownerId !== profile.id) {
+          setDeepLinkPassword('');
+          setPendingDeepLinkRoom(roomData);
+          return;
+        }
         const status = await joinRoom({
           roomId: roomData.id,
           profile,
@@ -300,6 +319,9 @@ const AppContent: React.FC = () => {
           setRoomMinimized(false);
         } else if (status === 'banned') {
           showToast('أنت محظور من دخول هذه الغرفة.', 'error');
+        } else if (status === 'wrong_password') {
+          setDeepLinkPassword('');
+          setPendingDeepLinkRoom(roomData);
         } else {
           showToast('تعذر الدخول إلى الغرفة.', 'error');
         }
@@ -308,6 +330,45 @@ const AppContent: React.FC = () => {
       }
     })();
   }, [profile, showToast]);
+
+  const handleJoinDeepLinkWithPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingDeepLinkRoom || !profile) return;
+    const pin = deepLinkPassword.trim();
+    if (!pin) {
+      showToast('أدخل كلمة مرور الغرفة.', 'error');
+      return;
+    }
+    setJoiningDeepLink(true);
+    try {
+      const status = await joinRoom({
+        roomId: pendingDeepLinkRoom.id,
+        profile,
+        password: pin,
+        isPrivate: true,
+        ownerId: pendingDeepLinkRoom.ownerId,
+      });
+      if (status === 'ok') {
+        setActiveRoom(pendingDeepLinkRoom);
+        setRoomMinimized(false);
+        setPendingDeepLinkRoom(null);
+        setDeepLinkPassword('');
+      } else if (status === 'banned') {
+        showToast('أنت محظور من دخول هذه الغرفة.', 'error');
+        setPendingDeepLinkRoom(null);
+      } else if (status === 'wrong_password' || status === 'password_required') {
+        showToast('كلمة المرور غير صحيحة.', 'error');
+      } else if (status === 'too_many_attempts') {
+        showToast('تم قفل المحاولات مؤقتاً لكثرة الأخطاء.', 'error');
+      } else {
+        showToast('تعذر الدخول إلى الغرفة.', 'error');
+      }
+    } catch (err) {
+      showToast(describeRoomJoinError(err), 'error');
+    } finally {
+      setJoiningDeepLink(false);
+    }
+  };
 
   const handleCenterAction = useCallback(async () => {
     if (activeRoom && roomMinimized) {
@@ -357,8 +418,7 @@ const AppContent: React.FC = () => {
     );
   }
 
-  const isGuest = Boolean(profile && profile.id && profile.id.startsWith('guest_'));
-  if (!user && !isGuest) {
+  if (!user) {
     return <AuthGate />;
   }
 
@@ -634,6 +694,35 @@ const AppContent: React.FC = () => {
           />
         </Suspense>
       )}
+
+      <BottomSheetModal
+        open={Boolean(pendingDeepLinkRoom)}
+        onClose={() => setPendingDeepLinkRoom(null)}
+        title={`دخول غرفة خاصة: ${pendingDeepLinkRoom?.title || ''}`}
+      >
+        <form onSubmit={(e) => void handleJoinDeepLinkWithPassword(e)} className="space-y-4">
+          <p className="text-xs text-[#9A9AA6]">
+            هذه الغرفة محمية بكلمة مرور. أدخل الرمز للدخول مباشرة.
+          </p>
+          <input
+            type="password"
+            maxLength={12}
+            autoFocus
+            value={deepLinkPassword}
+            onChange={(e) => setDeepLinkPassword(e.target.value)}
+            placeholder="كلمة مرور الغرفة"
+            className="w-full min-h-[44px] bg-[#1F1F26] border border-white/10 rounded-2xl px-4 text-sm text-white outline-none"
+          />
+          <div className="grid grid-cols-2 gap-2.5">
+            <SecondaryButton variant="neutral" size="lg" onClick={() => setPendingDeepLinkRoom(null)}>
+              إلغاء
+            </SecondaryButton>
+            <GoldButton type="submit" size="lg" disabled={joiningDeepLink}>
+              {joiningDeepLink ? 'جاري الدخول...' : 'دخول الغرفة'}
+            </GoldButton>
+          </div>
+        </form>
+      </BottomSheetModal>
     </div>
   );
 };

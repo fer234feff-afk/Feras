@@ -554,6 +554,25 @@ export const VipVoiceWaves: React.FC<{
   );
 });
 
+const AVATAR_FRAME_STYLES: Record<string, { ringClass: string; shadowStyle?: string }> = {
+  frame_obsidian_gold: {
+    ringClass: 'p-[2.5px] bg-gradient-to-tr from-[#B45309] via-[#FDE68A] to-[#F5B82E]',
+    shadowStyle: '0 0 14px rgba(245,184,46,0.45)',
+  },
+  frame_desert_teal: {
+    ringClass: 'p-[2.5px] bg-gradient-to-tr from-[#0D9488] via-[#99F6E4] to-[#2DD4BF]',
+    shadowStyle: '0 0 14px rgba(45,212,191,0.45)',
+  },
+  frame_royal_violet: {
+    ringClass: 'p-[2.5px] bg-gradient-to-tr from-[#7E22CE] via-[#F5DE9A] to-[#C084FC]',
+    shadowStyle: '0 0 16px rgba(168,85,247,0.5)',
+  },
+  frame_celestial_nova: {
+    ringClass: 'p-[3px] bg-[conic-gradient(from_180deg,#38BDF8,#F5B82E,#EC4899,#2DD4BF,#38BDF8)]',
+    shadowStyle: '0 0 18px rgba(56,189,248,0.55)',
+  },
+};
+
 export const GoldAvatar: React.FC<{
   url?: string;
   name?: string;
@@ -569,7 +588,7 @@ export const GoldAvatar: React.FC<{
   url,
   name = '؟',
   size = 'md',
-  frameId: _frameId = '',
+  frameId = '',
   vipLevel = 0,
   isSpeaking = false,
   speakingIntensity = 55,
@@ -595,6 +614,7 @@ export const GoldAvatar: React.FC<{
 
   const initial = name.trim().charAt(0) || '؟';
   const cleanUrl = url?.trim() || '';
+  const frameSpec = frameId ? AVATAR_FRAME_STYLES[frameId] || null : null;
 
   return (
     <div className={`relative rounded-full shrink-0 ${dims}`}>
@@ -604,11 +624,16 @@ export const GoldAvatar: React.FC<{
         intensity={speakingIntensity}
       />
       <div
+        style={frameSpec?.shadowStyle ? { boxShadow: frameSpec.shadowStyle } : undefined}
         className={`relative z-10 w-full h-full rounded-full transition-transform duration-300 ease-out ${
-          isSpeaking ? 'scale-[1.03]' : ''
-        }`}
+          frameSpec ? frameSpec.ringClass : ''
+        } ${isSpeaking ? 'scale-[1.03]' : ''}`}
       >
-        <div className="w-full h-full rounded-full overflow-hidden bg-[#1E1C27] flex items-center justify-center">
+        <div
+          className={`w-full h-full rounded-full overflow-hidden bg-[#1E1C27] flex items-center justify-center ${
+            frameSpec ? 'ring-1 ring-[#0B0B10]' : ''
+          }`}
+        >
           {cleanUrl && !imgError ? (
             <img
               src={cleanUrl}

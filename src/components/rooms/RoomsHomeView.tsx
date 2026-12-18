@@ -179,7 +179,7 @@ export const RoomsHomeView: React.FC<{
       collection(db, 'voiceRooms'),
       where('isActive', '==', true),
       orderBy('memberCount', 'desc'),
-      limit(60)
+      limit(40)
     );
     const unsub = onSnapshot(
       q,

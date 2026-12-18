@@ -335,3 +335,91 @@ export async function processProfileAvatarFile(
   });
   return { dataUrl, isGif: false };
 }
+
+export async function processChatImageFile(
+  file: File
+): Promise<{ dataUrl: string; isGif: boolean }> {
+  const mime = (file.type || '').toLowerCase();
+  if (!mime.startsWith('image/') && !/\.(png|jpe?g|webp|gif)$/i.test(file.name || '')) {
+    throw new Error('يرجى اختيار ملف صورة صالح (JPG, PNG, WEBP, GIF).');
+  }
+  return processProfileAvatarFile(file, {
+    cropSquare: false,
+    maxDim: 960,
+    maxDataUrlLength: MAX_AVATAR_DATA_URL_LENGTH,
+  });
+}
+
+export async function processChatStickerFile(
+  file: File
+): Promise<{ dataUrl: string; isGif: boolean }> {
+  if (file.size > MAX_INPUT_FILE_BYTES) {
+    throw new Error('حجم الملصق كبير جداً (الحد الأقصى 12 ميجابايت).');
+  }
+  const mime = (file.type || '').toLowerCase();
+  if (!mime.startsWith('image/') && !/\.(png|jpe?g|webp|gif)$/i.test(file.name || '')) {
+    throw new Error('يرجى اختيار ملصق بصيغة PNG أو WEBP أو JPG أو GIF.');
+  }
+
+  if (isGifFile(file)) {
+    return optimizeAnimatedGifFile(file, {
+      cropSquare: false,
+      maxDataUrlLength: Math.min(240000, MAX_AVATAR_DATA_URL_LENGTH),
+    });
+  }
+
+  const objectUrl = URL.createObjectURL(file);
+  let img: HTMLImageElement;
+  try {
+    img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('objectUrl failed'));
+      el.src = objectUrl;
+    });
+  } catch {
+    URL.revokeObjectURL(objectUrl);
+    const raw = await readFileAsDataUrl(file);
+    img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('صيغة الملصق غير مدعومة.'));
+      el.src = raw;
+    });
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+
+  const naturalW = img.naturalWidth || img.width || 1;
+  const naturalH = img.naturalHeight || img.height || 1;
+  const maxLength = 200000;
+  const dims = [320, 260, 210, 168];
+  const qualities = [0.9, 0.78, 0.62, 0.48];
+  const canvas = document.createElement('canvas');
+
+  for (const maxDim of dims) {
+    const ratio = Math.min(1, maxDim / Math.max(naturalW, naturalH));
+    const w = Math.max(1, Math.round(naturalW * ratio));
+    const h = Math.max(1, Math.round(naturalH * ratio));
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('تعذر معالجة الملصق.');
+    ctx.clearRect(0, 0, w, h);
+    ctx.drawImage(img, 0, 0, w, h);
+
+    // Prefer transparent WebP for small crisp stickers, then PNG
+    for (const q of qualities) {
+      const webpOut = canvas.toDataURL('image/webp', q);
+      if (webpOut.startsWith('data:image/webp;base64,') && webpOut.length <= maxLength) {
+        return { dataUrl: webpOut, isGif: false };
+      }
+    }
+    const pngOut = canvas.toDataURL('image/png');
+    if (pngOut.startsWith('data:image/png;base64,') && pngOut.length <= maxLength) {
+      return { dataUrl: pngOut, isGif: false };
+    }
+  }
+
+  throw new Error('تعذر ضغط الملصق بما يكفي، جرّب صورة أصغر.');
+}

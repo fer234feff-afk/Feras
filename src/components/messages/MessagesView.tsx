@@ -1192,7 +1192,7 @@ export const MessagesView: React.FC<{
       <section
         className={
           panel
-            ? 'fixed inset-0 z-40 bg-[#121217] flex flex-col animate-[sheetSlideUp_0.2s_cubic-bezier(0.16,1,0.3,1)] lg:static lg:z-auto lg:col-span-7 xl:col-span-8 lg:h-full lg:animate-none'
+            ? 'fixed inset-0 z-50 h-dvh bg-[#121217] flex flex-col animate-[sheetSlideUp_0.2s_cubic-bezier(0.16,1,0.3,1)] lg:static lg:z-auto lg:col-span-7 xl:col-span-8 lg:h-full lg:animate-none'
             : 'hidden lg:flex lg:col-span-7 xl:col-span-8 lg:h-full lg:flex-col bg-[#121217]'
         }
       >

@@ -446,14 +446,18 @@ export function isAppAdmin(
   profile: UserProfile | null | undefined,
   email?: string | null
 ): boolean {
-  if (profile?.role === 'admin') return true;
-  if (email && email.trim().toLowerCase() === ADMIN_EMAIL) return true;
-  try {
-    if (auth.currentUser?.email && auth.currentUser.email.trim().toLowerCase() === ADMIN_EMAIL) {
-      return true;
+  const currentUser = auth.currentUser;
+  const emailVerified = Boolean(currentUser?.emailVerified);
+  if (profile?.role === 'admin' && emailVerified) return true;
+  if (emailVerified) {
+    if (email && email.trim().toLowerCase() === ADMIN_EMAIL) return true;
+    try {
+      if (currentUser?.email && currentUser.email.trim().toLowerCase() === ADMIN_EMAIL) {
+        return true;
+      }
+    } catch {
+      // ignore
     }
-  } catch {
-    // ignore
   }
   return false;
 }
@@ -968,10 +972,44 @@ export interface Conversation {
   updatedAt?: unknown;
 }
 
+export type DirectMessageMediaType = 'image' | 'sticker';
+
+export interface DmStickerSpec {
+  id: string;
+  emoji: string;
+  label: string;
+  gradient: string;
+  borderHex: string;
+  textHex: string;
+}
+
+export const DM_STICKERS: readonly DmStickerSpec[] = [
+  { id: 'stk_salam', emoji: '👋', label: 'هلا وغلا', gradient: 'linear-gradient(135deg, rgba(45,212,191,0.28), rgba(15,118,110,0.42))', borderHex: 'rgba(45,212,191,0.55)', textHex: '#99F6E4' },
+  { id: 'stk_love', emoji: '❤️', label: 'من القلب', gradient: 'linear-gradient(135deg, rgba(244,63,94,0.28), rgba(159,18,57,0.44))', borderHex: 'rgba(251,113,133,0.55)', textHex: '#FECDD3' },
+  { id: 'stk_crown', emoji: '👑', label: 'كفو يا ملك', gradient: 'linear-gradient(135deg, rgba(245,184,46,0.3), rgba(146,64,14,0.45))', borderHex: 'rgba(245,184,46,0.58)', textHex: '#FDE68A' },
+  { id: 'stk_fire', emoji: '🔥', label: 'ولّعها', gradient: 'linear-gradient(135deg, rgba(249,115,22,0.3), rgba(154,52,18,0.45))', borderHex: 'rgba(251,146,60,0.58)', textHex: '#FED7AA' },
+  { id: 'stk_laugh', emoji: '😂', label: 'متت ضحك', gradient: 'linear-gradient(135deg, rgba(250,204,21,0.28), rgba(161,98,7,0.42))', borderHex: 'rgba(253,224,71,0.55)', textHex: '#FEF08A' },
+  { id: 'stk_rose', emoji: '🌹', label: 'تستاهل ورد', gradient: 'linear-gradient(135deg, rgba(236,72,153,0.28), rgba(131,24,67,0.44))', borderHex: 'rgba(244,114,182,0.55)', textHex: '#FBCFE8' },
+  { id: 'stk_coffee', emoji: '☕', label: 'قهوتنا عليك', gradient: 'linear-gradient(135deg, rgba(180,83,9,0.32), rgba(69,26,3,0.5))', borderHex: 'rgba(217,119,6,0.55)', textHex: '#FDE68A' },
+  { id: 'stk_gg', emoji: '🏆', label: 'كسبت الجولة', gradient: 'linear-gradient(135deg, rgba(168,85,247,0.28), rgba(88,28,135,0.45))', borderHex: 'rgba(192,132,252,0.55)', textHex: '#E9D5FF' },
+  { id: 'stk_sparkle', emoji: '✨', label: 'نورت الدنيا', gradient: 'linear-gradient(135deg, rgba(56,189,248,0.28), rgba(12,74,110,0.44))', borderHex: 'rgba(125,211,252,0.55)', textHex: '#BAE6FD' },
+  { id: 'stk_clap', emoji: '👏', label: 'تصفيق حار', gradient: 'linear-gradient(135deg, rgba(16,185,129,0.28), rgba(6,78,59,0.44))', borderHex: 'rgba(52,211,153,0.55)', textHex: '#A7F3D0' },
+  { id: 'stk_party', emoji: '🎉', label: 'ألف مبروك', gradient: 'linear-gradient(135deg, rgba(232,121,249,0.28), rgba(112,26,117,0.45))', borderHex: 'rgba(240,171,252,0.55)', textHex: '#F5D0FE' },
+  { id: 'stk_gem', emoji: '💎', label: 'ذوق فخم', gradient: 'linear-gradient(135deg, rgba(99,102,241,0.3), rgba(49,46,129,0.45))', borderHex: 'rgba(129,140,248,0.55)', textHex: '#C7D2FE' },
+] as const;
+
+export function getDmStickerById(id?: string): DmStickerSpec | null {
+  if (!id) return null;
+  return DM_STICKERS.find((s) => s.id === id) || null;
+}
+
 export interface DirectMessage {
   id: string;
   senderId: string;
   text: string;
+  mediaType?: DirectMessageMediaType;
+  mediaUrl?: string;
+  stickerId?: string;
   replyToId?: string;
   replyToSenderName?: string;
   replyToText?: string;
@@ -1035,7 +1073,111 @@ export interface StoreItem {
   accentHex: string;
 }
 
+export type StoryBgStyle = 'obsidian' | 'gold' | 'teal' | 'crimson' | 'royal' | 'sunset';
+
+export const STORY_BG_STYLES: Array<{
+  id: StoryBgStyle;
+  label: string;
+  className: string;
+  textClass: string;
+  swatchHex: string;
+}> = [
+  {
+    id: 'obsidian',
+    label: 'أسود ليلي',
+    className: 'bg-gradient-to-br from-[#1C1C26] via-[#0E0E14] to-[#1A1625]',
+    textClass: 'text-white',
+    swatchHex: '#1C1C26',
+  },
+  {
+    id: 'gold',
+    label: 'ذهبي ملكي',
+    className: 'bg-gradient-to-br from-[#593E0A] via-[#2B1D05] to-[#120C03]',
+    textClass: 'text-[#FDE68A]',
+    swatchHex: '#F5B82E',
+  },
+  {
+    id: 'teal',
+    label: 'فيروزي',
+    className: 'bg-gradient-to-br from-[#0F5E57] via-[#092C2B] to-[#081214]',
+    textClass: 'text-[#CCFBF1]',
+    swatchHex: '#2DD4BF',
+  },
+  {
+    id: 'crimson',
+    label: 'عنابي',
+    className: 'bg-gradient-to-br from-[#6B1528] via-[#2E0B15] to-[#12060A]',
+    textClass: 'text-[#FECDD3]',
+    swatchHex: '#F43F5E',
+  },
+  {
+    id: 'royal',
+    label: 'بنفسجي',
+    className: 'bg-gradient-to-br from-[#411E74] via-[#1C0F38] to-[#0C0818]',
+    textClass: 'text-[#E9D5FF]',
+    swatchHex: '#A855F7',
+  },
+  {
+    id: 'sunset',
+    label: 'غروب',
+    className: 'bg-gradient-to-br from-[#7C2D12] via-[#3B170A] to-[#1A090E]',
+    textClass: 'text-[#FFEDD5]',
+    swatchHex: '#FB923C',
+  },
+];
+
+export interface StoryItem {
+  id: string;
+  authorId: string;
+  authorName: string;
+  authorAvatar: string;
+  authorVipLevel: number;
+  authorFrameId: string;
+  text: string;
+  imageUrl: string;
+  bgStyle: StoryBgStyle;
+  viewsCount: number;
+  expiresAtMs: number;
+  createdAt?: unknown;
+}
+
 export const DEFAULT_STORE_ITEMS: StoreItem[] = [
+  {
+    id: 'frame_obsidian_gold',
+    category: 'frame',
+    name: 'الإطار الذهبي الملكي',
+    description: 'هالة ذهبية فاخرة ببريق متدرج تحيط بصورتك في كل مكان.',
+    price: 3500,
+    rarity: 'gold',
+    accentHex: '#F5B82E',
+  },
+  {
+    id: 'frame_desert_teal',
+    category: 'frame',
+    name: 'إطار الفيروز المضيء',
+    description: 'إطار زمردي فيروزي عصري يبرز حضورك في الغرف والرسائل.',
+    price: 4500,
+    rarity: 'emerald',
+    accentHex: '#2DD4BF',
+  },
+  {
+    id: 'frame_royal_violet',
+    category: 'frame',
+    name: 'إطار البنفسجي الإمبراطوري',
+    description: 'تدرج ملكي بنفسجي مع ومضة ذهبية للتميز على المايك.',
+    price: 9000,
+    rarity: 'royal',
+    accentHex: '#A855F7',
+  },
+  {
+    id: 'frame_celestial_nova',
+    category: 'frame',
+    name: 'إطار السديم السماوي',
+    description: 'إطار أسطوري متعدد الأطياف بحافة ماسية متوهجة.',
+    price: 15000,
+    rarity: 'celestial',
+    accentHex: '#38BDF8',
+  },
   {
     id: 'entry_golden_falcon',
     category: 'entry',

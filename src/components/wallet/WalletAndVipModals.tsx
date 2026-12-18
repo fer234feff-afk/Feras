@@ -1534,6 +1534,8 @@ export const StoreDecorationsModal: React.FC<{
   const [tab, setTab] = useState<'keepsakes' | 'store' | 'decorations'>(initialTab);
   const [keepsakeCat, setKeepsakeCat] = useState<KeepsakeCategory>('bag');
   const [previewEntryId, setPreviewEntryId] = useState<string>(profile.activeEntryEffectId || '');
+  const [previewFrameId, setPreviewFrameId] = useState<string>(profile.activeFrameId || '');
+  const [storeCat, setStoreCat] = useState<'all' | 'frame' | 'entry'>('all');
   const [focusedItemId, setFocusedItemId] = useState<string | null>(null);
   const [previewVipLevel, setPreviewVipLevel] = useState<number>(() => vipLevelFor(profile.vipPoints || 0));
   const [previewSpeaking, setPreviewSpeaking] = useState<boolean>(true);
@@ -1551,12 +1553,13 @@ export const StoreDecorationsModal: React.FC<{
   useEffect(() => {
     if (open) {
       setPreviewEntryId(profile.activeEntryEffectId || '');
+      setPreviewFrameId(profile.activeFrameId || '');
       setPreviewVipLevel(vipLevelFor(profile.vipPoints || 0));
       setFocusedItemId(null);
       setPreviewSpeaking(true);
       setEntryReplayNonce((n) => n + 1);
     }
-  }, [open, profile.activeEntryEffectId, profile.vipPoints]);
+  }, [open, profile.activeEntryEffectId, profile.activeFrameId, profile.vipPoints]);
 
   useEffect(() => {
     if (!open) return;
@@ -1630,6 +1633,7 @@ export const StoreDecorationsModal: React.FC<{
   const focusedItem = focusedItemId ? catalog.find((c) => c.id === focusedItemId) || null : null;
   const isPreviewDirty =
     previewEntryId !== (profile.activeEntryEffectId || '') ||
+    previewFrameId !== (profile.activeFrameId || '') ||
     previewVipLevel !== myVip;
 
   const isFalconPreview = previewEntryId === 'entry_golden_falcon';
@@ -1686,14 +1690,18 @@ export const StoreDecorationsModal: React.FC<{
   };
 
   const visibleInventoryCount = useMemo(
-    () => inventory.filter((item) => item.category !== 'frame').length,
+    () => inventory.length,
     [inventory]
   );
 
   const displayedItems = useMemo(() => {
-    const activeCatalog = catalog.filter((item) => item.category !== 'frame');
-    return tab === 'store' ? activeCatalog : activeCatalog.filter((item) => ownedIds.has(item.id));
-  }, [tab, catalog, ownedIds]);
+    const base = tab === 'store' ? catalog : catalog.filter((item) => ownedIds.has(item.id));
+    const filtered = storeCat === 'all' ? base : base.filter((item) => item.category === storeCat);
+    return [...filtered].sort((a, b) => {
+      if (a.category === b.category) return a.price - b.price;
+      return a.category === 'frame' ? -1 : 1;
+    });
+  }, [tab, catalog, ownedIds, storeCat]);
 
   const displayedKeepsakes = useMemo(
     () => KEEPSAKE_CATALOG.filter((k) => !k.isStarter && k.category === keepsakeCat),
@@ -1714,7 +1722,7 @@ export const StoreDecorationsModal: React.FC<{
         tab === 'keepsakes'
           ? 'تذكارات العلاقات الفاخرة القابلة للتطوير'
           : tab === 'store'
-            ? 'تأثيرات دخول الغرف والموجات'
+            ? 'إطارات الصور وتأثيرات دخول الغرف'
             : `${visibleInventoryCount} عنصر مملوك`
       }
       headerAction={
@@ -1785,7 +1793,7 @@ export const StoreDecorationsModal: React.FC<{
         <div className="flex items-center gap-2 overflow-x-auto pb-1">
           {[
             { id: 'keepsakes' as const, label: 'التذكارات' },
-            { id: 'store' as const, label: 'تأثيرات الدخول والموجات' },
+            { id: 'store' as const, label: 'الإطارات والدخول' },
             { id: 'decorations' as const, label: `مقتنياتي (${visibleInventoryCount})` },
           ].map((t) => {
             const active = tab === t.id;
@@ -1929,6 +1937,7 @@ export const StoreDecorationsModal: React.FC<{
                       type="button"
                       onClick={() => {
                         setPreviewEntryId(profile.activeEntryEffectId || '');
+                        setPreviewFrameId(profile.activeFrameId || '');
                         setPreviewVipLevel(myVip);
                         setFocusedItemId(null);
                       }}
@@ -1947,6 +1956,7 @@ export const StoreDecorationsModal: React.FC<{
                     url={profile.avatarUrl}
                     name={profile.displayName}
                     size="lg"
+                    frameId={previewFrameId}
                     vipLevel={previewVipLevel}
                     isSpeaking={previewSpeaking}
                     speakingIntensity={72}
@@ -2050,6 +2060,7 @@ export const StoreDecorationsModal: React.FC<{
                         url={profile.avatarUrl}
                         name={profile.displayName}
                         size="sm"
+                        frameId={previewFrameId}
                         vipLevel={previewVipLevel}
                       />
                       <div className="min-w-0">
@@ -2149,6 +2160,30 @@ export const StoreDecorationsModal: React.FC<{
               </div>
             )}
 
+            {/* Category Filter Chips for Store & Decorations */}
+            <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+              {(
+                [
+                  { id: 'all', label: 'الكل' },
+                  { id: 'frame', label: 'الإطارات' },
+                  { id: 'entry', label: 'تأثيرات الدخول' },
+                ] as const
+              ).map((cat) => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setStoreCat(cat.id)}
+                  className={`min-h-[34px] px-3.5 rounded-full text-xs font-extrabold cursor-pointer transition-colors shrink-0 ${
+                    storeCat === cat.id
+                      ? 'bg-[#F5B82E]/20 text-[#FDE68A] border border-[#F5B82E]/60'
+                      : 'bg-[#16161B] text-[#9A9AA6] border border-white/[0.08] hover:text-white'
+                  }`}
+                >
+                  {cat.label}
+                </button>
+              ))}
+            </div>
+
             {displayedItems.length === 0 ? (
               <div className="py-14 text-center bg-[#16161B] border border-white/[0.06] rounded-3xl space-y-2.5">
                 <Sparkles className="w-10 h-10 text-[#2DD4BF]/60 mx-auto" />
@@ -2169,17 +2204,26 @@ export const StoreDecorationsModal: React.FC<{
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {displayedItems.map((item) => {
+                  const isFrame = item.category === 'frame';
                   const owned = ownedIds.has(item.id);
-                  const equipped = profile.activeEntryEffectId === item.id;
-                  const isPreviewed = previewEntryId === item.id;
+                  const equipped = isFrame
+                    ? profile.activeFrameId === item.id
+                    : profile.activeEntryEffectId === item.id;
+                  const isPreviewed = isFrame
+                    ? previewFrameId === item.id
+                    : previewEntryId === item.id;
 
                   return (
                     <div
                       key={item.id}
                       onClick={() => {
-                        setPreviewEntryId(item.id);
+                        if (isFrame) {
+                          setPreviewFrameId(item.id);
+                        } else {
+                          setPreviewEntryId(item.id);
+                          setEntryReplayNonce((n) => n + 1);
+                        }
                         setFocusedItemId(item.id);
-                        setEntryReplayNonce((n) => n + 1);
                       }}
                       className={`bg-[#16161B] border rounded-2xl p-4 flex flex-col justify-between gap-3.5 transition-colors cursor-pointer ${
                         isPreviewed
@@ -2188,21 +2232,32 @@ export const StoreDecorationsModal: React.FC<{
                       }`}
                     >
                       <div className="flex items-start gap-3">
-                        <div
-                          style={{ backgroundColor: `${item.accentHex}1A`, color: item.accentHex }}
-                          className="w-14 h-14 rounded-2xl flex items-center justify-center shrink-0 border border-white/[0.06]"
-                        >
-                          {item.id === 'entry_royal_meteor' ? (
-                            <Flame className="w-6 h-6" />
-                          ) : (
-                            <Crown className="w-6 h-6" />
-                          )}
-                        </div>
+                        {isFrame ? (
+                          <div className="w-14 h-14 flex items-center justify-center shrink-0">
+                            <GoldAvatar
+                              url={profile.avatarUrl}
+                              name={profile.displayName}
+                              size="md"
+                              frameId={item.id}
+                            />
+                          </div>
+                        ) : (
+                          <div
+                            style={{ backgroundColor: `${item.accentHex}1A`, color: item.accentHex }}
+                            className="w-14 h-14 rounded-2xl flex items-center justify-center shrink-0 border border-white/[0.06]"
+                          >
+                            {item.id === 'entry_royal_meteor' ? (
+                              <Flame className="w-6 h-6" />
+                            ) : (
+                              <Crown className="w-6 h-6" />
+                            )}
+                          </div>
+                        )}
 
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center justify-between gap-2">
                             <span style={{ color: item.accentHex }} className="text-[11px] font-extrabold">
-                              تأثير دخول
+                              {isFrame ? 'إطار صورة' : 'تأثير دخول'}
                             </span>
                             <div className="flex items-center gap-1.5 shrink-0">
                               {isPreviewed && (

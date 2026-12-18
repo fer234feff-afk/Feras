@@ -32,12 +32,16 @@ service cloud.firestore {
       return isSignedIn();
     }
 
+    function isVerifiedEmail() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
     function isOwner(userId) {
       return isVerifiedUser() && request.auth.uid == userId;
     }
 
     function isAdmin() {
-      return isVerifiedUser() && (
+      return isVerifiedEmail() && (
         request.auth.token.email == 'fer234feff@gmail.com'
         || (
           exists(/databases/$(database)/documents/profiles/$(request.auth.uid))
@@ -346,6 +350,35 @@ service cloud.firestore {
         && data.createdAt == request.time;
     }
 
+    function isValidStory(data) {
+      return data.keys().hasAll(['authorId', 'authorName', 'authorAvatar', 'authorVipLevel', 'authorFrameId', 'text', 'imageUrl', 'bgStyle', 'viewsCount', 'expiresAtMs', 'createdAt'])
+        && data.keys().hasOnly(['authorId', 'authorName', 'authorAvatar', 'authorVipLevel', 'authorFrameId', 'text', 'imageUrl', 'bgStyle', 'viewsCount', 'expiresAtMs', 'createdAt'])
+        && isValidId(data.authorId)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 40
+        && data.authorAvatar is string && data.authorAvatar.size() <= 350000
+        && data.authorVipLevel is int && data.authorVipLevel >= 0 && data.authorVipLevel <= 21
+        && data.authorFrameId is string && data.authorFrameId.size() <= 64
+        && data.text is string && data.text.size() <= 240
+        && data.imageUrl is string && data.imageUrl.size() <= 350000
+        && (
+          data.imageUrl == ''
+          || data.imageUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$')
+        )
+        && (data.text.size() >= 1 || data.imageUrl.size() > 10)
+        && data.bgStyle in ['obsidian', 'gold', 'teal', 'crimson', 'royal', 'sunset']
+        && data.viewsCount is int && data.viewsCount >= 0
+        && data.expiresAtMs is int
+        && data.createdAt is timestamp;
+    }
+
+    function isValidStoryView(data) {
+      return data.keys().hasAll(['userId', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'createdAt'])
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.createdAt == request.time;
+    }
+
     function isValidFriendship(data) {
       return data.keys().hasAll(['users', 'requesterId', 'addresseeId', 'status', 'relationLabel', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['users', 'requesterId', 'addresseeId', 'status', 'relationLabel', 'createdAt', 'updatedAt'])
@@ -379,9 +412,27 @@ service cloud.firestore {
 
     function isValidDirectMessage(data) {
       return data.keys().hasAll(['senderId', 'text', 'createdAt'])
-        && data.keys().hasOnly(['senderId', 'text', 'replyToId', 'replyToSenderName', 'replyToText', 'reactions', 'createdAt'])
+        && data.keys().hasOnly(['senderId', 'text', 'mediaType', 'mediaUrl', 'stickerId', 'replyToId', 'replyToSenderName', 'replyToText', 'reactions', 'createdAt'])
         && isValidId(data.senderId)
         && data.text is string && data.text.size() >= 1 && data.text.size() <= 1000
+        && (!('mediaType' in data) || data.mediaType in ['image', 'sticker'])
+        && (
+          !('mediaUrl' in data)
+          || (
+            data.mediaUrl is string
+            && data.mediaUrl.size() <= 350000
+            && (
+              data.mediaUrl.matches('^data:image/(jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$')
+              || data.mediaUrl.matches('^https://.+')
+            )
+          )
+        )
+        && (!('stickerId' in data) || (data.stickerId is string && data.stickerId.size() >= 1 && data.stickerId.size() <= 48 && data.stickerId.matches('^[a-zA-Z0-9_-]+$')))
+        && (
+          !('mediaType' in data)
+          || (data.mediaType == 'image' && 'mediaUrl' in data && data.mediaUrl.size() > 10 && !('stickerId' in data))
+          || (data.mediaType == 'sticker' && 'stickerId' in data && !('mediaUrl' in data))
+        )
         && (
           (!('replyToId' in data) && !('replyToSenderName' in data) && !('replyToText' in data))
           || (
@@ -711,7 +762,7 @@ service cloud.firestore {
         && existsAfter(/databases/$(database)/documents/publicIdRegistry/$(string(incoming().publicId)))
         && getAfter(/databases/$(database)/documents/publicIdRegistry/$(string(incoming().publicId))).data.uid == userId
         && getAfter(/databases/$(database)/documents/publicIdRegistry/$(string(incoming().publicId))).data.publicId == incoming().publicId
-        && (incoming().role == 'member' || (request.auth.token.email == 'fer234feff@gmail.com' && incoming().role == 'admin'))
+        && (incoming().role == 'member' || (isVerifiedEmail() && request.auth.token.email == 'fer234feff@gmail.com' && incoming().role == 'admin'))
         && incoming().isBanned == false
         && incoming().vipPoints == 0
         && incoming().createdAt == request.time
@@ -1124,6 +1175,46 @@ service cloud.firestore {
       }
     }
 
+    match /stories/{storyId} {
+      allow get: if isVerifiedUser() && isValidId(storyId);
+      allow list: if isVerifiedUser();
+      allow create: if isVerifiedUser() && isValidId(storyId) && isValidStory(incoming())
+        && incoming().authorId == request.auth.uid
+        && incoming().viewsCount == 0
+        && incoming().createdAt == request.time
+        && incoming().expiresAtMs > request.time.toMillis()
+        && incoming().expiresAtMs <= request.time.toMillis() + 90000000;
+      allow update: if isVerifiedUser() && isValidId(storyId) && isValidStory(incoming())
+        && incoming().authorId == existing().authorId
+        && incoming().authorName == existing().authorName
+        && incoming().authorAvatar == existing().authorAvatar
+        && incoming().authorVipLevel == existing().authorVipLevel
+        && incoming().authorFrameId == existing().authorFrameId
+        && incoming().text == existing().text
+        && incoming().imageUrl == existing().imageUrl
+        && incoming().bgStyle == existing().bgStyle
+        && incoming().expiresAtMs == existing().expiresAtMs
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['viewsCount'])
+        && incoming().viewsCount == existing().viewsCount + 1
+        && !exists(/databases/$(database)/documents/stories/$(storyId)/views/$(request.auth.uid))
+        && existsAfter(/databases/$(database)/documents/stories/$(storyId)/views/$(request.auth.uid));
+      allow delete: if isVerifiedUser() && isValidId(storyId) && (isOwner(existing().authorId) || isAdmin());
+
+      match /views/{userId} {
+        allow get: if isVerifiedUser() && isValidId(storyId) && isValidId(userId)
+          && (isOwner(userId) || isOwner(get(/databases/$(database)/documents/stories/$(storyId)).data.authorId) || isAdmin());
+        allow list: if isVerifiedUser() && isValidId(storyId)
+          && (isOwner(get(/databases/$(database)/documents/stories/$(storyId)).data.authorId) || isAdmin());
+        allow create: if isOwner(userId) && isValidId(storyId) && isValidId(userId)
+          && exists(/databases/$(database)/documents/stories/$(storyId))
+          && isValidStoryView(incoming())
+          && incoming().userId == userId;
+        allow delete: if isVerifiedUser() && isValidId(storyId) && isValidId(userId)
+          && (isOwner(get(/databases/$(database)/documents/stories/$(storyId)).data.authorId) || isAdmin());
+      }
+    }
+
     match /friendships/{friendshipId} {
       allow get: if isVerifiedUser() && isValidId(friendshipId) && (resource == null || (request.auth.uid in existing().users));
       allow list: if isVerifiedUser() && (request.auth.uid in resource.data.users);
@@ -1172,6 +1263,9 @@ service cloud.firestore {
           && isValidDirectMessage(incoming())
           && incoming().senderId == existing().senderId
           && incoming().text == existing().text
+          && incoming().get('mediaType', '') == existing().get('mediaType', '')
+          && incoming().get('mediaUrl', '') == existing().get('mediaUrl', '')
+          && incoming().get('stickerId', '') == existing().get('stickerId', '')
           && incoming().createdAt == existing().createdAt
           && incoming().diff(existing()).affectedKeys().hasOnly(['reactions'])
           && 'reactions' in incoming()
@@ -1264,7 +1358,14 @@ service cloud.firestore {
         && !exists(/databases/$(database)/documents/storeItems/$(itemId))
         && (
           isAdmin()
-          || (isVerifiedUser() && itemId in ['entry_golden_falcon', 'entry_royal_meteor'])
+          || (isVerifiedUser() && itemId in [
+            'entry_golden_falcon',
+            'entry_royal_meteor',
+            'frame_obsidian_gold',
+            'frame_desert_teal',
+            'frame_royal_violet',
+            'frame_celestial_nova'
+          ])
         );
     }
 

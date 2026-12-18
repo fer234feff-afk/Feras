@@ -75,18 +75,36 @@ export const RoomMemberProfileSheet: React.FC<RoomMemberProfileSheetProps> = ({
   const [publicRels, setPublicRels] = useState<Relationship[]>([]);
   const [loadingRels, setLoadingRels] = useState(false);
   const [showModTools, setShowModTools] = useState(false);
+  const [busyModAction, setBusyModAction] = useState<string | null>(null);
+  const [confirmBan, setConfirmBan] = useState(false);
   const { showToast } = useToast();
+
+  const runModAction = async (
+    action: 'mute' | 'unmute' | 'remove_from_seat' | 'make_moderator' | 'remove_moderator' | 'kick' | 'ban'
+  ) => {
+    if (busyModAction) return;
+    setBusyModAction(action);
+    try {
+      await onModerate(action);
+      setConfirmBan(false);
+    } finally {
+      setBusyModAction(null);
+    }
+  };
 
   useEffect(() => {
     if (!member) {
       setTargetProfile(null);
       setPublicRels([]);
       setShowModTools(false);
+      setConfirmBan(false);
+      setBusyModAction(null);
       return;
     }
 
     let isMounted = true;
     setShowModTools(false);
+    setConfirmBan(false);
     setLoadingRels(true);
 
     // 1. Fetch user profile for publicId, frames, bio, points
@@ -385,45 +403,68 @@ export const RoomMemberProfileSheet: React.FC<RoomMemberProfileSheetProps> = ({
             )}
           </div>
 
-          {/* Moderator Tools Accordion (if toggled) */}
-          {showModTools && isModerator && !isSelf && member.role !== 'host' && (
-            <div className="pt-3 border-t border-white/10 space-y-2 animate-in fade-in duration-150">
-              <p className="text-xs font-black text-amber-400 px-1">أدوات الإشراف</p>
-              <div className="grid grid-cols-2 gap-2">
+          {/* Fast 1-Tap Moderation Strip for Hosts & Moderators */}
+          {isModerator && !isSelf && member.role !== 'host' && (canMuteMembers || canKickBan) && (
+            <div className="pt-3 border-t border-white/10 space-y-2">
+              <div className="flex items-center justify-between px-1">
+                <span className="text-[11px] font-black text-[#F5B82E] flex items-center gap-1.5">
+                  <Shield className="w-3.5 h-3.5" />
+                  إشراف سريع
+                </span>
+                {isOwner && (
+                  <button
+                    type="button"
+                    disabled={Boolean(busyModAction)}
+                    onClick={() =>
+                      void runModAction(member.role === 'moderator' ? 'remove_moderator' : 'make_moderator')
+                    }
+                    className="text-[11px] font-extrabold text-[#2DD4BF] hover:underline flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                  >
+                    {member.role === 'moderator' ? (
+                      <>
+                        <ShieldOff className="w-3 h-3" />
+                        <span>إزالة مشرف</span>
+                      </>
+                    ) : (
+                      <>
+                        <Shield className="w-3 h-3" />
+                        <span>تعيين مشرف</span>
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 {canMuteMembers && (
                   <button
                     type="button"
-                    onClick={() => onModerate(member.mutedByModerator ? 'unmute' : 'mute')}
-                    className="h-10 px-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-xs font-bold text-white flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    disabled={Boolean(busyModAction)}
+                    onClick={() => void runModAction(member.mutedByModerator ? 'unmute' : 'mute')}
+                    className={`h-10 px-2.5 rounded-xl border text-xs font-extrabold flex items-center justify-center gap-1.5 transition-all active:scale-95 disabled:opacity-50 cursor-pointer ${
+                      member.mutedByModerator
+                        ? 'bg-[#2DD4BF]/15 border-[#2DD4BF]/40 text-[#5EEAD4]'
+                        : 'bg-[#F5B82E]/12 border-[#F5B82E]/35 text-[#FDE68A]'
+                    }`}
                   >
-                    <MicOff className="w-3.5 h-3.5 text-amber-400" />
-                    <span>{member.mutedByModerator ? 'فك كتم المشرف' : 'كتم بالمشرف'}</span>
+                    {member.mutedByModerator ? (
+                      <Mic className="w-3.5 h-3.5" />
+                    ) : (
+                      <MicOff className="w-3.5 h-3.5" />
+                    )}
+                    <span>{member.mutedByModerator ? 'فك الكتم' : 'كتم'}</span>
                   </button>
                 )}
 
                 {canMuteMembers && member.seatNumber !== null && (
                   <button
                     type="button"
-                    onClick={() => onModerate('remove_from_seat')}
-                    className="h-10 px-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-xs font-bold text-white flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    disabled={Boolean(busyModAction)}
+                    onClick={() => void runModAction('remove_from_seat')}
+                    className="h-10 px-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/12 text-xs font-extrabold text-white flex items-center justify-center gap-1.5 transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
                   >
-                    <ArrowDownToLine className="w-3.5 h-3.5 text-amber-400" />
-                    <span>إنزال من المقعد</span>
-                  </button>
-                )}
-
-                {isOwner && (
-                  <button
-                    type="button"
-                    onClick={() => onModerate(member.role === 'moderator' ? 'remove_moderator' : 'make_moderator')}
-                    className="h-10 px-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-xs font-bold text-white flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                  >
-                    {member.role === 'moderator' ? (
-                      <ShieldOff className="w-3.5 h-3.5 text-teal-400" />
-                    ) : (
-                      <Shield className="w-3.5 h-3.5 text-teal-400" />
-                    )}
-                    <span>{member.role === 'moderator' ? 'إزالة مشرف' : 'تعيين مشرف'}</span>
+                    <ArrowDownToLine className="w-3.5 h-3.5 text-[#F5B82E]" />
+                    <span>إنزال</span>
                   </button>
                 )}
 
@@ -431,23 +472,57 @@ export const RoomMemberProfileSheet: React.FC<RoomMemberProfileSheetProps> = ({
                   <>
                     <button
                       type="button"
-                      onClick={() => onModerate('kick')}
-                      className="h-10 px-3 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-xs font-bold text-rose-300 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      disabled={Boolean(busyModAction)}
+                      onClick={() => void runModAction('kick')}
+                      className="h-10 px-2.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-xs font-extrabold text-rose-300 flex items-center justify-center gap-1.5 transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
                     >
                       <UserMinus className="w-3.5 h-3.5" />
-                      <span>طرد من الغرفة</span>
+                      <span>طرد</span>
                     </button>
+
                     <button
                       type="button"
-                      onClick={() => onModerate('ban')}
-                      className="h-10 px-3 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-xs font-bold text-rose-200 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      disabled={Boolean(busyModAction)}
+                      onClick={() => {
+                        if (confirmBan) {
+                          void runModAction('ban');
+                        } else {
+                          setConfirmBan(true);
+                        }
+                      }}
+                      className={`h-10 px-2.5 rounded-xl border text-xs font-extrabold flex items-center justify-center gap-1.5 transition-all active:scale-95 disabled:opacity-50 cursor-pointer ${
+                        confirmBan
+                          ? 'bg-rose-600 border-rose-400 text-white'
+                          : 'bg-rose-500/20 hover:bg-rose-500/30 border-rose-500/45 text-rose-200'
+                      }`}
                     >
                       <Lock className="w-3.5 h-3.5" />
-                      <span>حظر نهائي</span>
+                      <span>{confirmBan ? 'تأكيد الحظر' : 'حظر'}</span>
                     </button>
                   </>
                 )}
               </div>
+            </div>
+          )}
+
+          {/* Extra Owner Mod Tools Toggle (if opened via Shield icon) */}
+          {showModTools && isModerator && !isSelf && member.role !== 'host' && isOwner && (
+            <div className="pt-2 border-t border-white/[0.06] flex justify-end">
+              <button
+                type="button"
+                disabled={Boolean(busyModAction)}
+                onClick={() =>
+                  void runModAction(member.role === 'moderator' ? 'remove_moderator' : 'make_moderator')
+                }
+                className="h-9 px-3.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-xs font-bold text-[#2DD4BF] flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                {member.role === 'moderator' ? (
+                  <ShieldOff className="w-3.5 h-3.5" />
+                ) : (
+                  <Shield className="w-3.5 h-3.5" />
+                )}
+                <span>{member.role === 'moderator' ? 'إزالة صلاحية الإشراف' : 'ترقية إلى مشرف'}</span>
+              </button>
             </div>
           )}
         </div>

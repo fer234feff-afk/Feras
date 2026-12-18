@@ -66,6 +66,7 @@ async function getFirebaseCerts(): Promise<Record<string, string>> {
 interface VerifiedFirebaseUser {
   uid: string;
   email: string;
+  emailVerified: boolean;
 }
 
 async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseUser> {
@@ -106,12 +107,9 @@ async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseU
     throw new Error('Invalid subject claim');
   }
 
-  if (payload.email_verified !== true) {
-    throw new Error('Email verification is required');
-  }
-
   const email = typeof payload.email === 'string' ? payload.email : '';
-  return { uid, email };
+  const emailVerified = payload.email_verified === true;
+  return { uid, email, emailVerified };
 }
 
 function cleanEnvVal(val: string | undefined): string {
@@ -185,13 +183,27 @@ async function verifyRoomAccessAndPublishGrant(params: {
   }
 
   try {
-    const [banRes, roomRes, memberRes] = await Promise.all([
+    const [profileRes, banRes, roomRes, memberRes] = await Promise.all([
+      fetchFirestoreDocAsUser(`profiles/${uid}`, idToken).catch(() => null),
       fetchFirestoreDocAsUser(`voiceRooms/${roomId}/bans/${uid}`, idToken).catch(() => null),
       fetchFirestoreDocAsUser(`voiceRooms/${roomId}`, idToken).catch(() => null),
       requestedCanPublish
         ? fetchFirestoreDocAsUser(`voiceRooms/${roomId}/members/${uid}`, idToken).catch(() => null)
         : Promise.resolve(null),
     ]);
+
+    if (
+      profileRes &&
+      profileRes.status === 200 &&
+      profileRes.doc?.fields?.isBanned?.booleanValue === true
+    ) {
+      return {
+        allowed: false,
+        status: 403,
+        error: 'هذا الحساب موقوف ولا يمكنه الانضمام إلى الصوت.',
+        canPublish: false,
+      };
+    }
 
     if (banRes && banRes.status === 200) {
       return {

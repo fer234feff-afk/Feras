@@ -5,16 +5,27 @@ import {
   CornerUpLeft,
   Flag,
   Gift,
+  Image as ImageIcon,
+  Loader2,
   MoreHorizontal,
+  Plus,
   Send,
   ShieldBan,
   Smile,
   SmilePlus,
+  Sticker,
   Trash2,
   UserCheck,
   X,
 } from 'lucide-react';
 import { db } from '../../firebase';
+import { processChatImageFile, processChatStickerFile } from '../../services/avatarImageService';
+import {
+  CustomSticker,
+  loadLocalStickers,
+  removeLocalSticker,
+  saveLocalSticker,
+} from '../../services/localStickerStore';
 import {
   DM_REACTION_EMOJIS,
   blockUser,
@@ -32,6 +43,7 @@ import {
   WalletData,
   formatNum,
   formatPublicId,
+  getDmStickerById,
   tsMillis,
   vipChatBubbleStyle,
   vipLevelFor,
@@ -113,6 +125,11 @@ export const DirectChatPanel: React.FC<{
   const [dmInput, setDmInput] = useState('');
   const [sending, setSending] = useState(false);
   const [emojiOpen, setEmojiOpen] = useState(false);
+  const [pickerTab, setPickerTab] = useState<'stickers' | 'emoji'>('stickers');
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const [addingSticker, setAddingSticker] = useState(false);
+  const [customStickers, setCustomStickers] = useState<CustomSticker[]>([]);
+  const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
   const [giftSheetOpen, setGiftSheetOpen] = useState(false);
   const [sendingGift, setSendingGift] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
@@ -132,11 +149,23 @@ export const DirectChatPanel: React.FC<{
 
   const endRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const stickerInputRef = useRef<HTMLInputElement | null>(null);
   const msgRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const longPressTimerRef = useRef<number | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
   const lastTailMsgIdRef = useRef<string | null>(null);
   const { showToast } = useToast();
+
+  useEffect(() => {
+    let active = true;
+    void loadLocalStickers(profile.id).then((list) => {
+      if (active) setCustomStickers(list);
+    });
+    return () => {
+      active = false;
+    };
+  }, [profile.id]);
 
   const clearLongPress = () => {
     if (longPressTimerRef.current !== null) {
@@ -147,6 +176,8 @@ export const DirectChatPanel: React.FC<{
 
   useEffect(() => {
     setEmojiOpen(false);
+    setPickerTab('stickers');
+    setPreviewImageUrl(null);
     setDmInput('');
     setReplyingTo(null);
     setReactionBarMsgId(null);
@@ -235,12 +266,103 @@ export const DirectChatPanel: React.FC<{
     }
   };
 
+  const handleAddCustomSticker = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || addingSticker) return;
+    setAddingSticker(true);
+    try {
+      const processed = await processChatStickerFile(file);
+      const saved = await saveLocalSticker({
+        ownerUid: profile.id,
+        dataUrl: processed.dataUrl,
+        isGif: processed.isGif,
+      });
+      setCustomStickers((prev) => [saved, ...prev]);
+      showToast('تمت إضافة الملصق من جوالك.', 'success');
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'تعذر إضافة الملصق.',
+        'error'
+      );
+    } finally {
+      setAddingSticker(false);
+    }
+  };
+
+  const handleRemoveCustomSticker = async (stickerId: string) => {
+    setCustomStickers((prev) => prev.filter((s) => s.id !== stickerId));
+    await removeLocalSticker(stickerId);
+  };
+
+  const handleSendCustomSticker = async (sticker: CustomSticker) => {
+    if (sending) return;
+    setSending(true);
+    const replySnapshot = replyingTo;
+    try {
+      await sendDirectMessage(
+        conversationId,
+        profile.id,
+        '✨ ملصق',
+        replySnapshot,
+        {
+          mediaType: 'image',
+          mediaUrl: sticker.dataUrl,
+          previewLabel: '✨ ملصق',
+        }
+      );
+      setReplyingTo(null);
+      setEmojiOpen(false);
+    } catch {
+      showToast('تعذر إرسال الملصق.', 'error');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handlePickImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || uploadingImage || sending) return;
+    setUploadingImage(true);
+    const replySnapshot = replyingTo;
+    try {
+      const processed = await processChatImageFile(file);
+      const caption = dmInput.trim();
+      await sendDirectMessage(
+        conversationId,
+        profile.id,
+        caption || (processed.isGif ? 'GIF متحركة' : '📷 صورة'),
+        replySnapshot,
+        {
+          mediaType: 'image',
+          mediaUrl: processed.dataUrl,
+          previewLabel: processed.isGif ? 'GIF متحركة' : '📷 صورة',
+        }
+      );
+      setDmInput('');
+      setReplyingTo(null);
+      setEmojiOpen(false);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'تعذر معالجة الصورة أو إرسالها.',
+        'error'
+      );
+    } finally {
+      setUploadingImage(false);
+    }
+  };
+
   const handleStartReply = (m: DirectMessage) => {
     const senderName = m.senderId === profile.id ? profile.displayName || 'أنت' : resolvedName;
+    const replySnippet =
+      m.mediaType === 'image' && m.text === '📷 صورة'
+        ? '📷 صورة'
+        : m.text.slice(0, 140);
     setReplyingTo({
       id: m.id,
       senderName: senderName.slice(0, 40),
-      text: m.text.slice(0, 140),
+      text: replySnippet,
     });
     setReactionBarMsgId(null);
     window.setTimeout(() => inputRef.current?.focus(), 20);
@@ -339,7 +461,7 @@ export const DirectChatPanel: React.FC<{
   };
 
   return (
-    <div className="flex flex-col h-full bg-[#121217]">
+    <div className="flex flex-col h-full min-h-0 overflow-hidden bg-[#121217]">
       {/* Sticky iOS-grade Chat Header */}
       <header className="shrink-0 h-16 px-3 sm:px-5 bg-[#16161C]/95 backdrop-blur-md border-b border-white/[0.06] flex items-center justify-between gap-2 pt-[env(safe-area-inset-top)]">
         <div className="flex items-center gap-2 min-w-0">
@@ -465,6 +587,8 @@ export const DirectChatPanel: React.FC<{
             {messageRows.map(({ m, showDayDivider, closeToPrev, closeToNext }) => {
             const mine = m.senderId === profile.id;
             const isGiftMsg = m.text.includes('أرسلت لك هدية:');
+            const stickerSpec = m.mediaType === 'sticker' ? getDmStickerById(m.stickerId) : null;
+            const isImageMsg = m.mediaType === 'image' && Boolean(m.mediaUrl);
             const isBarOpen = reactionBarMsgId === m.id;
             const isHighlighted = highlightedMsgId === m.id;
 
@@ -562,21 +686,40 @@ export const DirectChatPanel: React.FC<{
                       }}
                       onTouchMove={clearLongPress}
                       onTouchEnd={clearLongPress}
-                      style={!isGiftMsg ? vipChatBubbleStyle(mine ? myVip : partnerVip) : undefined}
-                      className={`relative min-w-0 px-3.5 py-2.5 text-sm leading-relaxed transition-all duration-300 ${
+                      style={
+                        !isGiftMsg && !stickerSpec && !(isImageMsg && m.text === '✨ ملصق')
+                          ? vipChatBubbleStyle(mine ? myVip : partnerVip)
+                          : stickerSpec
+                            ? {
+                                background: stickerSpec.gradient,
+                                border: `1px solid ${stickerSpec.borderHex}`,
+                              }
+                            : undefined
+                      }
+                      className={`relative min-w-0 text-sm leading-relaxed transition-all duration-300 ${
                         isHighlighted
                           ? 'ring-2 ring-[#2DD4BF] shadow-[0_0_20px_rgba(45,212,191,0.38)]'
                           : ''
                       } ${
-                        isGiftMsg
-                          ? 'bg-[#2A2212] border border-[#F5B82E]/40 text-[#FDE68A] rounded-2xl'
-                          : mine
-                            ? `bg-[#123B36] border border-[#2DD4BF]/25 text-[#F4F4F7] rounded-2xl ${
-                                closeToPrev ? 'rounded-tr-md' : ''
-                              } ${closeToNext ? 'rounded-br-md' : 'rounded-br-sm'}`
-                            : `bg-[#1E1E26] border border-white/[0.06] text-[#F4F4F7] rounded-2xl ${
-                                closeToPrev ? 'rounded-tl-md' : ''
-                              } ${closeToNext ? 'rounded-bl-md' : 'rounded-bl-sm'}`
+                        stickerSpec
+                          ? 'px-4 py-3 rounded-3xl shadow-[0_8px_22px_rgba(0,0,0,0.32)]'
+                          : isImageMsg && m.text === '✨ ملصق'
+                            ? 'p-1 rounded-2xl bg-transparent'
+                            : isImageMsg
+                              ? `p-1.5 rounded-2xl ${
+                                  mine
+                                    ? 'bg-[#123B36] border border-[#2DD4BF]/25 text-[#F4F4F7]'
+                                    : 'bg-[#1E1E26] border border-white/[0.08] text-[#F4F4F7]'
+                                }`
+                              : isGiftMsg
+                                ? 'px-3.5 py-2.5 bg-[#2A2212] border border-[#F5B82E]/40 text-[#FDE68A] rounded-2xl'
+                                : mine
+                                  ? `px-3.5 py-2.5 bg-[#123B36] border border-[#2DD4BF]/25 text-[#F4F4F7] rounded-2xl ${
+                                      closeToPrev ? 'rounded-tr-md' : ''
+                                    } ${closeToNext ? 'rounded-br-md' : 'rounded-br-sm'}`
+                                  : `px-3.5 py-2.5 bg-[#1E1E26] border border-white/[0.06] text-[#F4F4F7] rounded-2xl ${
+                                      closeToPrev ? 'rounded-tl-md' : ''
+                                    } ${closeToNext ? 'rounded-bl-md' : 'rounded-bl-sm'}`
                       }`}
                     >
                       {/* Quoted Message Snippet */}
@@ -606,15 +749,72 @@ export const DirectChatPanel: React.FC<{
                         </button>
                       )}
 
-                      <p className="break-words whitespace-pre-wrap">{m.text}</p>
+                      {stickerSpec ? (
+                        <div className="flex flex-col items-center justify-center min-w-[96px] gap-1 select-none">
+                          <span className="text-5xl leading-none drop-shadow-[0_4px_10px_rgba(0,0,0,0.35)]">
+                            {stickerSpec.emoji}
+                          </span>
+                          <span
+                            className="text-xs font-black tracking-tight"
+                            style={{ color: stickerSpec.textHex }}
+                          >
+                            {stickerSpec.label}
+                          </span>
+                        </div>
+                      ) : isImageMsg && m.text === '✨ ملصق' ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setPreviewImageUrl(m.mediaUrl || null);
+                          }}
+                          className="block cursor-pointer active:scale-95 transition-transform"
+                        >
+                          <img
+                            src={m.mediaUrl}
+                            alt="ملصق"
+                            loading="lazy"
+                            className="w-[132px] h-[132px] sm:w-[148px] sm:h-[148px] object-contain drop-shadow-[0_6px_16px_rgba(0,0,0,0.45)] block"
+                          />
+                        </button>
+                      ) : isImageMsg ? (
+                        <div className="space-y-1.5">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setPreviewImageUrl(m.mediaUrl || null);
+                            }}
+                            className="block rounded-xl overflow-hidden bg-black/30 max-w-[240px] sm:max-w-[280px] cursor-pointer active:opacity-90"
+                          >
+                            <img
+                              src={m.mediaUrl}
+                              alt={m.text || 'صورة'}
+                              loading="lazy"
+                              className="w-full max-h-[280px] object-cover block"
+                            />
+                          </button>
+                          {m.text && m.text !== '📷 صورة' && m.text !== 'GIF متحركة' && (
+                            <p className="px-2 pt-0.5 break-words whitespace-pre-wrap text-[13px]">
+                              {m.text}
+                            </p>
+                          )}
+                        </div>
+                      ) : (
+                        <p className="break-words whitespace-pre-wrap">{m.text}</p>
+                      )}
 
                       <div
                         className={`mt-1 flex items-center gap-2 text-[10px] tabular-nums ${
+                          isImageMsg ? 'px-2 pb-0.5' : ''
+                        } ${
                           isGiftMsg
                             ? 'text-[#F5B82E]/80'
-                            : mine
-                              ? 'text-[#99DFD4]/75'
-                              : 'text-[#8E8E9B]'
+                            : stickerSpec
+                              ? 'justify-center text-white/70'
+                              : mine
+                                ? 'text-[#99DFD4]/75'
+                                : 'text-[#8E8E9B]'
                         }`}
                       >
                         <span>{formatMessageTime(m.createdAt)}</span>
@@ -706,32 +906,147 @@ export const DirectChatPanel: React.FC<{
         <div ref={endRef} />
       </div>
 
-      {/* Emoji Drawer */}
+      {/* Personal Phone Stickers & Emoji Drawer */}
       {emojiOpen && (
-        <div className="shrink-0 mx-3.5 sm:mx-6 mb-2 bg-[#1C1C23] border border-white/[0.08] rounded-2xl px-3 py-2 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 overflow-x-auto">
-            {QUICK_EMOJIS.map((em) => (
+        <div className="shrink-0 mx-3.5 sm:mx-6 mb-2 bg-[#1A1A22] border border-white/[0.09] rounded-2xl p-2.5 space-y-2.5 shadow-[0_8px_24px_rgba(0,0,0,0.4)]">
+          <input
+            ref={stickerInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            onChange={handleAddCustomSticker}
+            className="hidden"
+          />
+
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
               <button
-                key={em}
                 type="button"
-                onClick={() => {
-                  setDmInput((prev) => `${prev}${em}`);
-                  inputRef.current?.focus();
-                }}
-                className="min-w-[38px] min-h-[38px] rounded-xl hover:bg-white/[0.08] text-lg flex items-center justify-center shrink-0 cursor-pointer"
+                onClick={() => setPickerTab('stickers')}
+                className={`min-h-[34px] px-3 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  pickerTab === 'stickers'
+                    ? 'bg-[#2DD4BF]/20 text-[#2DD4BF] border border-[#2DD4BF]/40'
+                    : 'bg-white/[0.04] text-[#9A9AA6] hover:text-white border border-transparent'
+                }`}
               >
-                {em}
+                <Sticker className="w-3.5 h-3.5" />
+                <span>ملصقاتي</span>
               </button>
-            ))}
+              <button
+                type="button"
+                onClick={() => setPickerTab('emoji')}
+                className={`min-h-[34px] px-3 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  pickerTab === 'emoji'
+                    ? 'bg-[#2DD4BF]/20 text-[#2DD4BF] border border-[#2DD4BF]/40'
+                    : 'bg-white/[0.04] text-[#9A9AA6] hover:text-white border border-transparent'
+                }`}
+              >
+                <Smile className="w-3.5 h-3.5" />
+                <span>إيموجي</span>
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setEmojiOpen(false)}
+              aria-label="إغلاق لوحة الملصقات"
+              className="min-w-[32px] min-h-[32px] rounded-full text-[#8E8E9B] hover:text-white flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => setEmojiOpen(false)}
-            aria-label="إغلاق الإيموجي"
-            className="min-w-[34px] min-h-[34px] rounded-full text-[#8E8E9B] hover:text-white flex items-center justify-center shrink-0 cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
+
+          {pickerTab === 'stickers' ? (
+            customStickers.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-white/15 bg-white/[0.02] px-4 py-5 flex flex-col items-center justify-center text-center gap-2.5">
+                <p className="text-xs font-bold text-[#C6C6D0]">
+                  لا توجد ملصقات مضافة بعد
+                </p>
+                <p className="text-[11px] text-[#8E8E9B] max-w-[240px]">
+                  أضف صوراً أو GIF من جوالك لاستخدامها كملصقات خاصة بك في المحادثات.
+                </p>
+                <button
+                  type="button"
+                  disabled={addingSticker}
+                  onClick={() => stickerInputRef.current?.click()}
+                  className="min-h-[40px] px-4 rounded-xl lux-teal-gradient text-black text-xs font-black inline-flex items-center gap-1.5 active:scale-95 transition-transform disabled:opacity-50 cursor-pointer"
+                >
+                  {addingSticker ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Plus className="w-4 h-4" />
+                  )}
+                  <span>{addingSticker ? 'جاري الإضافة...' : 'إضافة ملصق من الجوال'}</span>
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-4 sm:grid-cols-6 gap-2 max-h-[200px] overflow-y-auto pl-0.5">
+                <button
+                  type="button"
+                  disabled={addingSticker}
+                  onClick={() => stickerInputRef.current?.click()}
+                  aria-label="إضافة ملصق من الجوال"
+                  title="إضافة ملصق من الجوال"
+                  className="aspect-square rounded-2xl border border-dashed border-[#2DD4BF]/50 bg-[#2DD4BF]/[0.06] hover:bg-[#2DD4BF]/[0.12] text-[#2DD4BF] flex flex-col items-center justify-center gap-1 active:scale-95 transition-all disabled:opacity-50 cursor-pointer"
+                >
+                  {addingSticker ? (
+                    <Loader2 className="w-5 h-5 animate-spin" />
+                  ) : (
+                    <Plus className="w-5 h-5" />
+                  )}
+                  <span className="text-[10px] font-black">إضافة</span>
+                </button>
+
+                {customStickers.map((stk) => (
+                  <div
+                    key={stk.id}
+                    className="relative group aspect-square rounded-2xl bg-white/[0.04] border border-white/[0.08] p-1.5 flex items-center justify-center"
+                  >
+                    <button
+                      type="button"
+                      disabled={sending}
+                      onClick={() => void handleSendCustomSticker(stk)}
+                      aria-label="إرسال الملصق"
+                      className="w-full h-full flex items-center justify-center active:scale-90 transition-transform disabled:opacity-50 cursor-pointer"
+                    >
+                      <img
+                        src={stk.dataUrl}
+                        alt="ملصق"
+                        loading="lazy"
+                        className="w-full h-full object-contain"
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleRemoveCustomSticker(stk.id);
+                      }}
+                      aria-label="حذف الملصق"
+                      title="حذف الملصق"
+                      className="absolute -top-1.5 -left-1.5 w-5 h-5 rounded-full bg-[#1C1C23] border border-white/20 text-[#9A9AA6] hover:text-[#FB7185] hover:border-[#FB7185]/50 flex items-center justify-center shadow-md cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )
+          ) : (
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              {QUICK_EMOJIS.map((em) => (
+                <button
+                  key={em}
+                  type="button"
+                  onClick={() => {
+                    setDmInput((prev) => `${prev}${em}`);
+                    inputRef.current?.focus();
+                  }}
+                  className="min-w-[40px] min-h-[40px] rounded-xl hover:bg-white/[0.08] text-xl flex items-center justify-center shrink-0 cursor-pointer"
+                >
+                  {em}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -756,23 +1071,47 @@ export const DirectChatPanel: React.FC<{
       )}
 
       {/* Sticky Bottom Composer */}
-      <footer className="shrink-0 px-3 sm:px-5 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-[#16161C]/95 border-t border-white/[0.06]">
-        <form onSubmit={handleSend} className="flex items-center gap-2">
+      <footer className="relative z-10 shrink-0 px-3 sm:px-5 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-[#16161C]/95 border-t border-white/[0.06]">
+        <input
+          ref={imageInputRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp,image/gif"
+          onChange={handlePickImage}
+          className="hidden"
+        />
+        <form onSubmit={handleSend} className="flex items-center gap-1.5 sm:gap-2">
           <button
             type="button"
             onClick={() => setEmojiOpen((v) => !v)}
-            aria-label="إضافة إيموجي"
-            className={`min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center transition-colors shrink-0 cursor-pointer ${
+            aria-label="ملصقات وإيموجي"
+            className={`min-w-[42px] min-h-[42px] rounded-full flex items-center justify-center transition-colors shrink-0 cursor-pointer ${
               emojiOpen ? 'bg-white/[0.1] text-[#2DD4BF]' : 'text-[#9A9AA6] hover:text-white hover:bg-white/[0.05]'
             }`}
           >
             <Smile className="w-5 h-5" />
           </button>
 
+          <button
+            type="button"
+            disabled={uploadingImage || sending}
+            onClick={() => imageInputRef.current?.click()}
+            aria-label="إرسال صورة أو GIF"
+            title="إرسال صورة أو GIF"
+            className="min-w-[42px] min-h-[42px] rounded-full flex items-center justify-center text-[#9A9AA6] hover:text-[#2DD4BF] hover:bg-white/[0.05] disabled:opacity-50 transition-colors shrink-0 cursor-pointer"
+          >
+            {uploadingImage ? (
+              <Loader2 className="w-5 h-5 animate-spin text-[#2DD4BF]" />
+            ) : (
+              <ImageIcon className="w-5 h-5" />
+            )}
+          </button>
+
           <input
             ref={inputRef}
             type="text"
             maxLength={1000}
+            enterKeyHint="send"
+            autoComplete="off"
             value={dmInput}
             onChange={(e) => setDmInput(e.target.value)}
             onKeyDown={(e) => {
@@ -780,13 +1119,19 @@ export const DirectChatPanel: React.FC<{
                 setReplyingTo(null);
               }
             }}
-            placeholder={replyingTo ? `اكتب ردك على ${replyingTo.senderName}...` : 'اكتب رسالة...'}
-            className="flex-1 min-w-0 min-h-[44px] bg-[#1E1E26] border border-white/[0.08] focus:border-[#2DD4BF]/70 rounded-full px-4 text-sm text-white placeholder:text-[#7C7C88] outline-none transition-colors"
+            placeholder={
+              uploadingImage
+                ? 'جاري تجهيز الصورة...'
+                : replyingTo
+                  ? `اكتب ردك على ${replyingTo.senderName}...`
+                  : 'اكتب رسالة...'
+            }
+            className="flex-1 min-w-0 min-h-[44px] bg-[#1E1E26] border border-white/[0.08] focus:border-[#2DD4BF]/70 rounded-full px-4 text-[16px] sm:text-sm text-white placeholder:text-[#7C7C88] outline-none transition-colors"
           />
 
           <button
             type="submit"
-            disabled={sending || !dmInput.trim()}
+            disabled={sending || uploadingImage || !dmInput.trim()}
             aria-label="إرسال الرسالة"
             className="min-w-[44px] min-h-[44px] rounded-full lux-teal-gradient text-black flex items-center justify-center shrink-0 shadow-[0_4px_14px_rgba(45,212,191,0.28)] disabled:opacity-35 disabled:shadow-none active:scale-95 transition-all cursor-pointer"
           >
@@ -949,6 +1294,29 @@ export const DirectChatPanel: React.FC<{
           </SecondaryButton>
         </div>
       </BottomSheetModal>
+
+      {/* Fullscreen Image Lightbox */}
+      {previewImageUrl && (
+        <div
+          onClick={() => setPreviewImageUrl(null)}
+          className="fixed inset-0 z-[120] bg-black/92 backdrop-blur-md flex items-center justify-center p-4"
+        >
+          <button
+            type="button"
+            onClick={() => setPreviewImageUrl(null)}
+            aria-label="إغلاق معاينة الصورة"
+            className="absolute top-4 left-4 w-11 h-11 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+          <img
+            src={previewImageUrl}
+            alt="معاينة الصورة"
+            onClick={(e) => e.stopPropagation()}
+            className="max-w-full max-h-[85vh] rounded-2xl object-contain shadow-2xl"
+          />
+        </div>
+      )}
     </div>
   );
 };

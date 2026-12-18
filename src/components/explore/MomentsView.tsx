@@ -33,14 +33,19 @@ import { OperationType, db, handleFirestoreError } from '../../firebase';
 import {
   addMomentComment,
   createMoment,
+  createStory,
   deleteMoment,
+  deleteStory,
   getOrCreateConversation,
+  recordStoryView,
   sendFriendRequest,
   toggleMomentLike,
 } from '../../services/firestoreService';
 import {
   MomentComment,
   MomentPost,
+  StoryBgStyle,
+  StoryItem,
   UserProfile,
   formatPublicId,
   formatTimeAgo,
@@ -56,6 +61,11 @@ import {
   VipUsername,
   useToast,
 } from '../ui/LuxUI';
+import {
+  StoryAuthorGroup,
+  StoryComposeModal,
+  StoryViewerModal,
+} from './StoryViewerModal';
 
 const MOMENT_TAGS = ['لحظتي', 'سوالف', 'تصميم', 'ألعاب', 'تحدي'];
 
@@ -89,6 +99,18 @@ export const MomentsView: React.FC<{
   const [people, setPeople] = useState<UserProfile[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [followingIds, setFollowingIds] = useState<Set<string>>(new Set());
+
+  const [activeStories, setActiveStories] = useState<StoryItem[]>([]);
+  const [storyComposeOpen, setStoryComposeOpen] = useState(false);
+  const [storyViewerAuthorId, setStoryViewerAuthorId] = useState<string | null>(null);
+  const [seenStoryIds, setSeenStoryIds] = useState<Set<string>>(() => {
+    try {
+      const raw = localStorage.getItem(`fff_seen_stories_${profile.id}`);
+      return raw ? new Set(JSON.parse(raw) as string[]) : new Set();
+    } catch {
+      return new Set();
+    }
+  });
 
   const { showToast } = useToast();
 
@@ -162,6 +184,31 @@ export const MomentsView: React.FC<{
       .catch(() => {
         // Silent story strip load
       });
+  }, []);
+
+  // Load live unexpired 24-hour stories (bounded to latest 40)
+  useEffect(() => {
+    const q = query(
+      collection(db, 'stories'),
+      where('expiresAtMs', '>', Date.now()),
+      orderBy('expiresAtMs', 'asc'),
+      limit(40)
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const now = Date.now();
+        setActiveStories(
+          snap.docs
+            .map((d) => ({ ...(d.data() as Omit<StoryItem, 'id'>), id: d.id }))
+            .filter((s) => s.expiresAtMs > now)
+        );
+      },
+      () => {
+        // non-blocking stories load
+      }
+    );
+    return unsub;
   }, []);
 
   // Load accepted friendships for "أتابع" filter
@@ -260,10 +307,107 @@ export const MomentsView: React.FC<{
     return base;
   }, [moments, blockedIds, feedMode, profile.id, followingIds]);
 
-  const storyProfiles = useMemo(
-    () => people.filter((p) => p.id !== profile.id && !blockedIds.has(p.id)).slice(0, 12),
-    [people, profile.id, blockedIds]
+  const storyGroups = useMemo<StoryAuthorGroup[]>(() => {
+    const map = new Map<string, StoryAuthorGroup>();
+    const sorted = [...activeStories]
+      .filter((s) => !blockedIds.has(s.authorId))
+      .sort((a, b) => a.expiresAtMs - b.expiresAtMs);
+    for (const st of sorted) {
+      const existing = map.get(st.authorId);
+      if (existing) {
+        existing.stories.push(st);
+      } else {
+        map.set(st.authorId, {
+          authorId: st.authorId,
+          authorName: st.authorName,
+          authorAvatar: st.authorAvatar,
+          authorVipLevel: st.authorVipLevel,
+          authorFrameId: st.authorFrameId,
+          stories: [st],
+        });
+      }
+    }
+    const list = Array.from(map.values());
+    // Put current user first if they have active stories, then unseen authors
+    return list.sort((a, b) => {
+      if (a.authorId === profile.id) return -1;
+      if (b.authorId === profile.id) return 1;
+      const aUnseen = a.stories.some((s) => !seenStoryIds.has(s.id)) ? 1 : 0;
+      const bUnseen = b.stories.some((s) => !seenStoryIds.has(s.id)) ? 1 : 0;
+      return bUnseen - aUnseen;
+    });
+  }, [activeStories, blockedIds, profile.id, seenStoryIds]);
+
+  const myStoryGroup = useMemo(
+    () => storyGroups.find((g) => g.authorId === profile.id) || null,
+    [storyGroups, profile.id]
   );
+
+  const otherStoryGroups = useMemo(
+    () => storyGroups.filter((g) => g.authorId !== profile.id),
+    [storyGroups, profile.id]
+  );
+
+  const storyProfiles = useMemo(() => {
+    const hasStoryIds = new Set(storyGroups.map((g) => g.authorId));
+    return people
+      .filter((p) => p.id !== profile.id && !blockedIds.has(p.id) && !hasStoryIds.has(p.id))
+      .slice(0, 10);
+  }, [people, profile.id, blockedIds, storyGroups]);
+
+  const handleMarkStorySeen = (storyId: string) => {
+    setSeenStoryIds((prev) => {
+      if (prev.has(storyId)) return prev;
+      const next = new Set(prev);
+      next.add(storyId);
+      try {
+        localStorage.setItem(
+          `fff_seen_stories_${profile.id}`,
+          JSON.stringify(Array.from(next).slice(-120))
+        );
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+    void recordStoryView(storyId, profile.id);
+  };
+
+  const handlePublishStory = async (payload: {
+    text: string;
+    imageUrl: string;
+    bgStyle: StoryBgStyle;
+  }) => {
+    await createStory({
+      profile,
+      text: payload.text,
+      imageUrl: payload.imageUrl,
+      bgStyle: payload.bgStyle,
+    });
+    showToast('تم نشر قصتك لمدة 24 ساعة!', 'success');
+  };
+
+  const handleDeleteStory = async (storyId: string) => {
+    try {
+      await deleteStory(storyId);
+      showToast('تم حذف القصة.', 'success');
+    } catch {
+      showToast('تعذر حذف القصة.', 'error');
+    }
+  };
+
+  const handleReplyToStoryAuthor = async (authorId: string, authorName: string) => {
+    try {
+      const targetSnap = await getDoc(doc(db, 'profiles', authorId));
+      const targetProfile: UserProfile = targetSnap.exists()
+        ? (targetSnap.data() as UserProfile)
+        : ({ ...profile, id: authorId, displayName: authorName, avatarUrl: '' } as UserProfile);
+      const cid = await getOrCreateConversation(profile, targetProfile);
+      onOpenConversation(cid, targetProfile.displayName || authorName);
+    } catch {
+      showToast('تعذر فتح المحادثة الآن.', 'error');
+    }
+  };
 
   const filteredPeople = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
@@ -461,39 +605,92 @@ export const MomentsView: React.FC<{
           </div>
         ) : (
           <>
-            {/* Top Stories / Suggested Accounts Strip (Video 00:08) */}
+            {/* Top 24h Stories Strip */}
             <section className="px-4 py-3.5 border-b border-white/[0.07] overflow-x-auto">
-              <div className="flex items-center gap-4 min-w-max">
-                <button
-                  type="button"
-                  onClick={() => setComposeOpen(true)}
-                  className="flex flex-col items-center gap-1.5 w-16 cursor-pointer group"
-                >
-                  <div className="relative">
-                    <GoldAvatar
-                      url={profile.avatarUrl}
-                      name={profile.displayName}
-                      size="md"
-                      frameId={profile.activeFrameId}
-                    />
-                    <span className="absolute -bottom-0.5 -left-0.5 w-5 h-5 rounded-full bg-[#2DD4BF] border-2 border-[#0B0B0E] flex items-center justify-center text-black">
-                      <Plus className="w-3.5 h-3.5 stroke-[3]" />
-                    </span>
-                  </div>
-                  <span className="text-[11px] font-semibold text-[#9A9AA6] group-hover:text-white truncate max-w-full">
-                    قصتك
+              <div className="flex items-center gap-3.5 min-w-max">
+                {/* My Story Tile */}
+                <div className="relative flex flex-col items-center gap-1.5 w-16 group">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (myStoryGroup) setStoryViewerAuthorId(profile.id);
+                      else setStoryComposeOpen(true);
+                    }}
+                    className="relative cursor-pointer"
+                  >
+                    <div
+                      className={`p-[2.5px] rounded-full ${
+                        myStoryGroup
+                          ? 'bg-gradient-to-tr from-[#F5B82E] via-[#2DD4BF] to-[#F5DE9A]'
+                          : 'bg-transparent'
+                      }`}
+                    >
+                      <div className={myStoryGroup ? 'p-[2px] rounded-full bg-[#0B0B0E]' : ''}>
+                        <GoldAvatar
+                          url={profile.avatarUrl}
+                          name={profile.displayName}
+                          size="md"
+                          frameId={profile.activeFrameId}
+                        />
+                      </div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="إضافة قصة جديدة"
+                    onClick={() => setStoryComposeOpen(true)}
+                    className="absolute bottom-5 -left-0.5 w-5 h-5 rounded-full bg-[#2DD4BF] border-2 border-[#0B0B0E] flex items-center justify-center text-black cursor-pointer hover:scale-110 transition-transform"
+                  >
+                    <Plus className="w-3.5 h-3.5 stroke-[3]" />
+                  </button>
+                  <span className="text-[11px] font-semibold text-[#D4D4DC] group-hover:text-white truncate max-w-full">
+                    {myStoryGroup ? 'قصتي' : 'إضافة قصة'}
                   </span>
-                </button>
+                </div>
 
+                {/* Active Unexpired Stories */}
+                {otherStoryGroups.map((g) => {
+                  const hasUnseen = g.stories.some((s) => !seenStoryIds.has(s.id));
+                  return (
+                    <button
+                      key={g.authorId}
+                      type="button"
+                      onClick={() => setStoryViewerAuthorId(g.authorId)}
+                      className="flex flex-col items-center gap-1.5 w-16 cursor-pointer group"
+                    >
+                      <div
+                        className={`p-[2.5px] rounded-full ${
+                          hasUnseen
+                            ? 'bg-gradient-to-tr from-[#F5B82E] via-[#EC4899] to-[#2DD4BF]'
+                            : 'bg-white/20'
+                        }`}
+                      >
+                        <div className="p-[2px] rounded-full bg-[#0B0B0E]">
+                          <GoldAvatar
+                            url={g.authorAvatar}
+                            name={g.authorName}
+                            size="md"
+                            frameId={g.authorFrameId}
+                          />
+                        </div>
+                      </div>
+                      <span className="text-[11px] font-bold text-white group-hover:text-[#2DD4BF] truncate max-w-full">
+                        {g.authorName}
+                      </span>
+                    </button>
+                  );
+                })}
+
+                {/* Suggested Community Profiles */}
                 {storyProfiles.map((u) => (
                   <button
                     key={u.id}
                     type="button"
                     onClick={() => onOpenUserProfile(u.id)}
-                    className="flex flex-col items-center gap-1.5 w-16 cursor-pointer group"
+                    className="flex flex-col items-center gap-1.5 w-16 cursor-pointer group opacity-85 hover:opacity-100 transition-opacity"
                   >
                     <GoldAvatar url={u.avatarUrl} name={u.displayName} size="md" frameId={u.activeFrameId} />
-                    <span className="text-[11px] font-semibold text-[#D4D4DC] group-hover:text-[#2DD4BF] truncate max-w-full">
+                    <span className="text-[11px] font-semibold text-[#9A9AA6] group-hover:text-[#2DD4BF] truncate max-w-full">
                       {u.displayName}
                     </span>
                   </button>
@@ -744,6 +941,24 @@ export const MomentsView: React.FC<{
           </form>
         </div>
       </BottomSheetModal>
+
+      <StoryComposeModal
+        open={storyComposeOpen}
+        onClose={() => setStoryComposeOpen(false)}
+        onPublish={handlePublishStory}
+      />
+
+      <StoryViewerModal
+        open={Boolean(storyViewerAuthorId)}
+        groups={storyGroups}
+        initialAuthorId={storyViewerAuthorId}
+        currentProfile={profile}
+        onClose={() => setStoryViewerAuthorId(null)}
+        onSeen={handleMarkStorySeen}
+        onDelete={handleDeleteStory}
+        onReplyToAuthor={(uid, name) => void handleReplyToStoryAuthor(uid, name)}
+        onOpenProfile={onOpenUserProfile}
+      />
     </div>
   );
 };

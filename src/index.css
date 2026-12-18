@@ -95,7 +95,7 @@
 }
 
 .lux-page-enter {
-  animation: pageFadeSlide 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: pageFadeSlide 0.24s cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
 @keyframes pageFadeSlide {

@@ -1400,3 +1400,119 @@ export const RoomReportModal: React.FC<{
     </BottomSheetModal>
   );
 };
+
+const PK_PRESETS: Array<{ a: string; b: string; label: string }> = [
+  { a: 'الفريق الذهبي', b: 'الفريق الملكي', label: 'الذهبي × الملكي' },
+  { a: 'الصقور', b: 'النمور', label: 'الصقور × النمور' },
+  { a: 'فريق النخبة', b: 'فريق التحدي', label: 'النخبة × التحدي' },
+];
+
+export const RoomPkSetupModal: React.FC<{
+  open: boolean;
+  onClose: () => void;
+  onStartPk: (teamAName: string, teamBName: string, durationSec: number) => Promise<void>;
+}> = ({ open, onClose, onStartPk }) => {
+  const [teamA, setTeamA] = useState('الفريق الذهبي');
+  const [teamB, setTeamB] = useState('الفريق الملكي');
+  const [durationSec, setDurationSec] = useState(180);
+  const [busy, setBusy] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await onStartPk(teamA.trim() || 'الفريق الذهبي', teamB.trim() || 'الفريق الملكي', durationSec);
+      onClose();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <BottomSheetModal
+      open={open}
+      onClose={onClose}
+      title="إعداد تحدي PK مباشر"
+      subtitle="خصّص أسماء الفريقين ومدة المعركة قبل الانطلاق"
+      maxWidthClass="md:max-w-md"
+    >
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <div className="space-y-1.5">
+          <p className="text-xs font-bold text-[#9A9AA6]">أسماء سريعة</p>
+          <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+            {PK_PRESETS.map((p) => (
+              <button
+                key={p.label}
+                type="button"
+                onClick={() => {
+                  setTeamA(p.a);
+                  setTeamB(p.b);
+                }}
+                className="min-h-[34px] px-3 rounded-full bg-[#1C1C23] border border-white/10 hover:border-[#F5B82E]/50 text-[11px] font-extrabold text-[#FDE68A] whitespace-nowrap cursor-pointer shrink-0"
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2.5">
+          <div className="space-y-1">
+            <label className="text-[11px] font-extrabold text-[#F6E3A1] block">الفريق الأول</label>
+            <input
+              type="text"
+              maxLength={30}
+              value={teamA}
+              onChange={(e) => setTeamA(e.target.value)}
+              className="w-full min-h-[42px] bg-[#1C1C23] border border-[#D4AF37]/40 focus:border-[#F5B82E] rounded-2xl px-3 text-xs font-bold text-white outline-none"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-[11px] font-extrabold text-[#4FC3FF] block">الفريق الثاني</label>
+            <input
+              type="text"
+              maxLength={30}
+              value={teamB}
+              onChange={(e) => setTeamB(e.target.value)}
+              className="w-full min-h-[42px] bg-[#1C1C23] border border-[#4FC3FF]/40 focus:border-[#38BDF8] rounded-2xl px-3 text-xs font-bold text-white outline-none"
+            />
+          </div>
+        </div>
+
+        <div className="space-y-1.5">
+          <p className="text-xs font-bold text-[#9A9AA6]">مدة التحدي</p>
+          <div className="grid grid-cols-3 gap-2">
+            {[
+              { sec: 60, label: 'دقيقة واحدة' },
+              { sec: 180, label: '3 دقائق' },
+              { sec: 300, label: '5 دقائق' },
+            ].map((opt) => (
+              <button
+                key={opt.sec}
+                type="button"
+                onClick={() => setDurationSec(opt.sec)}
+                className={`min-h-[42px] rounded-xl text-xs font-black border transition-colors cursor-pointer ${
+                  durationSec === opt.sec
+                    ? 'lux-teal-gradient text-black border-transparent'
+                    : 'bg-[#1C1C23] text-white border-white/10 hover:border-white/25'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-3 gap-2.5 pt-1">
+          <SecondaryButton variant="neutral" onClick={onClose}>
+            إلغاء
+          </SecondaryButton>
+          <GoldButton type="submit" size="lg" disabled={busy} className="col-span-2">
+            <Swords className="w-4 h-4" />
+            <span>{busy ? 'جاري البدء...' : 'ابدأ المعركة الآن'}</span>
+          </GoldButton>
+        </div>
+      </form>
+    </BottomSheetModal>
+  );
+};

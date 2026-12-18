@@ -109,10 +109,6 @@ export const AuthGate: React.FC<{
   }, [showToast]);
 
   const handleSocialLogin = async (providerKind: 'google' | 'apple') => {
-    if (isInAppBrowser) {
-      showToast('متصفح واتساب يمنع تسجيل الدخول بـ Google. يرجى استخدام البريد الإلكتروني وكلمة المرور أدناه أو فتح الرابط في Safari.', 'error');
-      return;
-    }
     const provider = providerKind === 'google' ? googleProvider : appleProvider;
     setLoadingKey(providerKind);
     try {
@@ -140,41 +136,20 @@ export const AuthGate: React.FC<{
     }
   };
 
-  const handleInstantGuestLogin = () => {
+  const handleInstantGuestLogin = async () => {
     setLoadingKey('guest');
     try {
-      const guestId = `guest_${Math.random().toString(36).slice(2, 10)}`;
-      const guestProfile = {
-        id: guestId,
-        publicId: Math.floor(Math.random() * 900000 + 100000),
-        displayName: `زائر_${Math.floor(Math.random() * 9000 + 1000)}`,
-        avatarUrl: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150',
-        bio: 'عضو ضيف في FFF KSA',
-        vipPoints: 0,
-        activeFrameId: 'frame_gold',
-        activeEntryEffectId: '',
-        role: 'member',
-        isBanned: false,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      };
-      const guestWallet = {
-        userId: guestId,
-        balance: 1000,
-        subscriptionTier: 'none',
-        subscriptionExpiresAtMs: 0,
-        lastDailyClaimDate: '',
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      };
-      localStorage.setItem('fff_guest_profile', JSON.stringify(guestProfile));
-      localStorage.setItem('fff_guest_wallet', JSON.stringify(guestWallet));
-      showToast('تم الدخول كضيف بنجاح!', 'success');
-      window.setTimeout(() => {
-        window.location.reload();
-      }, 400);
-    } catch {
-      showToast('تعذر تسجيل الدخول كضيف.', 'error');
+      const randHex = Math.random().toString(36).substring(2, 8);
+      const guestEmail = `guest_${Date.now()}_${randHex}@guest.fff-ksa.local`;
+      const guestPass = `Pass_${randHex}_${Date.now()}!`;
+      const cred = await createUserWithEmailAndPassword(auth, guestEmail, guestPass);
+      const cleanName = `عضو ضيف ${randHex.slice(0, 4).toUpperCase()}`;
+      await updateProfile(cred.user, { displayName: cleanName });
+      showToast('أهلاً بك! تم إنشاء حسابك فوراً.', 'success');
+    } catch (err) {
+      const text = mapAuthError(err);
+      if (text) showToast(text, 'error');
+    } finally {
       setLoadingKey(null);
     }
   };
@@ -199,8 +174,12 @@ export const AuthGate: React.FC<{
         if (cleanName) {
           await updateProfile(cred.user, { displayName: cleanName });
         }
-        await sendEmailVerification(cred.user);
-        showToast('تم إنشاء الحساب! أرسلنا رابط التفعيل إلى بريدك الإلكتروني.', 'success');
+        try {
+          await sendEmailVerification(cred.user);
+          showToast('تم إنشاء الحساب! أرسلنا رابط التفعيل إلى بريدك الإلكتروني.', 'success');
+        } catch {
+          showToast('تم إنشاء الحساب بنجاح! يمكنك الدخول الآن مباشرة.', 'success');
+        }
       } else {
         await signInWithEmailAndPassword(auth, cleanEmail, password);
       }

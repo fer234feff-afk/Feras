@@ -172,6 +172,7 @@ import {
   RoomInfoModal,
   RoomLuckyBagModal,
   RoomMusicModal,
+  RoomPkSetupModal,
   RoomReportModal,
   RoomToolsSheet,
   RoomTrack,
@@ -182,6 +183,8 @@ import {
 
 const DEMO = false;
 const SEAT_INDICES = Array.from({ length: 16 }, (_, i) => i);
+const SEAT_RELATION_CACHE_TTL_MS = 5 * 60 * 1000;
+const seatRelationCache = new Map<string, { rel: Relationship | null; ts: number }>();
 
 export interface FFFBridgeSeatUser {
   name?: string;
@@ -339,6 +342,7 @@ export const VoiceRoomModal: React.FC<{
   const [stageActivity, setStageActivity] = useState<RoomStageActivityPayload | null>(null);
   const [pkVictory, setPkVictory] = useState<PkVictoryEvent | null>(null);
   const [pkBurstNotice, setPkBurstNotice] = useState<{ team: 'A' | 'B'; text: string; nonce: number } | null>(null);
+  const [pkSetupOpen, setPkSetupOpen] = useState(false);
   const [dismissedInviteIds, setDismissedInviteIds] = useState<string[]>([]);
   const [lkState, setLkState] = useState<LiveKitVoiceState>({
     status: 'idle',
@@ -543,28 +547,10 @@ export const VoiceRoomModal: React.FC<{
     return unsub;
   }, [initialRoom.id, onClose, showToast]);
 
-  // Live 1v1 multiplayer duels inside this voice room
-  useEffect(() => {
-    const unsub = onSnapshot(
-      query(collection(db, 'liveDuels'), where('roomId', '==', initialRoom.id), limit(10)),
-      (snap) => {
-        setRoomDuels(
-          snap.docs
-            .map((d) => ({ ...(d.data() as Omit<LiveDuel, 'id'>), id: d.id }))
-            .filter((d) => d.status === 'waiting' || d.status === 'active')
-        );
-      },
-      () => {
-        // non-blocking
-      }
-    );
-    return unsub;
-  }, [initialRoom.id]);
-
   // Live room members listener + entry effects + kick/ban detection
   useEffect(() => {
     const unsub = onSnapshot(
-      query(collection(db, 'voiceRooms', initialRoom.id, 'members'), limit(200)),
+      query(collection(db, 'voiceRooms', initialRoom.id, 'members'), limit(120)),
       (snap) => {
         const list = snap.docs.map((d) => d.data() as RoomMember);
         membersRef.current = list;
@@ -686,6 +672,25 @@ export const VoiceRoomModal: React.FC<{
     ROOM_BACKGROUNDS.find((b) => b.id === (room.backgroundId || 'default')) || ROOM_BACKGROUNDS[0]
   ).bgClass;
 
+  // Live 1v1 multiplayer duels inside this voice room (deferred until joined & visible)
+  useEffect(() => {
+    if (!hasJoinedRoom || minimized) return;
+    const unsub = onSnapshot(
+      query(collection(db, 'liveDuels'), where('roomId', '==', initialRoom.id), limit(8)),
+      (snap) => {
+        setRoomDuels(
+          snap.docs
+            .map((d) => ({ ...(d.data() as Omit<LiveDuel, 'id'>), id: d.id }))
+            .filter((d) => d.status === 'waiting' || d.status === 'active')
+        );
+      },
+      () => {
+        // non-blocking
+      }
+    );
+    return unsub;
+  }, [initialRoom.id, hasJoinedRoom, minimized]);
+
   // Live PK battle listener
   useEffect(() => {
     if (!hasJoinedRoom) return;
@@ -764,9 +769,13 @@ export const VoiceRoomModal: React.FC<{
     return unsub;
   }, [initialRoom.id, hasJoinedRoom]);
 
-  // User's poll vote listener
+  // User's poll vote listener (only when a poll is active and room is visible)
+  const activePollId = liveState?.pollId || '';
   useEffect(() => {
-    if (!hasJoinedRoom) return;
+    if (!hasJoinedRoom || minimized || !activePollId) {
+      if (!activePollId) setMyPollChoice(null);
+      return;
+    }
     const unsub = onSnapshot(
       doc(db, 'voiceRooms', initialRoom.id, 'pollVotes', profile.id),
       (snap) => {
@@ -786,16 +795,16 @@ export const VoiceRoomModal: React.FC<{
       }
     );
     return unsub;
-  }, [initialRoom.id, profile.id, hasJoinedRoom]);
+  }, [initialRoom.id, profile.id, hasJoinedRoom, minimized, activePollId]);
 
-  // Live Lucky Bags listener
+  // Live Lucky Bags listener (paused while minimized)
   useEffect(() => {
-    if (!hasJoinedRoom) return;
+    if (!hasJoinedRoom || minimized) return;
     const unsub = onSnapshot(
       query(
         collection(db, 'voiceRooms', initialRoom.id, 'luckyBags'),
         orderBy('createdAt', 'desc'),
-        limit(6)
+        limit(4)
       ),
       (snap) => {
         setLuckyBags(snap.docs.map((d) => ({ ...(d.data() as Omit<RoomLuckyBag, 'id'>), id: d.id })));
@@ -809,9 +818,9 @@ export const VoiceRoomModal: React.FC<{
       }
     );
     return unsub;
-  }, [initialRoom.id, hasJoinedRoom]);
+  }, [initialRoom.id, hasJoinedRoom, minimized]);
 
-  // Live room messages listener (latest 60 ordered desc, reversed chronologically)
+  // Live room messages listener (latest 35 for fast mobile open & lower read quota)
   useEffect(() => {
     if (!hasJoinedRoom) return;
     setOlderMessages([]);
@@ -822,7 +831,7 @@ export const VoiceRoomModal: React.FC<{
     const q = query(
       collection(db, 'voiceRooms', initialRoom.id, 'messages'),
       orderBy('createdAt', 'desc'),
-      limit(60)
+      limit(35)
     );
     const unsub = onSnapshot(
       q,
@@ -833,8 +842,8 @@ export const VoiceRoomModal: React.FC<{
         setLiveMessages(list);
         if (!oldestMsgCursorRef.current && snap.docs.length > 0) {
           oldestMsgCursorRef.current = snap.docs[snap.docs.length - 1];
-          setHasMoreOlderMessages(snap.docs.length === 60);
-        } else if (snap.docs.length < 60) {
+          setHasMoreOlderMessages(snap.docs.length === 35);
+        } else if (snap.docs.length < 35) {
           setHasMoreOlderMessages(false);
         }
         const latestGift = [...list].reverse().find((m) => m.type === 'gift');
@@ -894,7 +903,7 @@ export const VoiceRoomModal: React.FC<{
           collection(db, 'voiceRooms', initialRoom.id, 'messages'),
           orderBy('createdAt', 'desc'),
           startAfter(oldestMsgCursorRef.current),
-          limit(60)
+          limit(40)
         )
       );
       const olderChunk = snap.docs
@@ -905,7 +914,7 @@ export const VoiceRoomModal: React.FC<{
         return [...olderChunk.filter((m) => !seen.has(m.id)), ...prev];
       });
       oldestMsgCursorRef.current = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
-      setHasMoreOlderMessages(snap.docs.length === 60);
+      setHasMoreOlderMessages(snap.docs.length === 40);
     } catch {
       // Non-blocking pagination
     } finally {
@@ -968,9 +977,9 @@ export const VoiceRoomModal: React.FC<{
     };
   }, [dmOpen, hasJoinedRoom, profile.id]);
 
-  // Bans listener (moderators only)
+  // Bans listener (moderators only when settings sheet is open — avoids continuous reads)
   useEffect(() => {
-    if (!isModerator) return;
+    if (!isModerator || !settingsOpen) return;
     const unsub = onSnapshot(
       query(collection(db, 'voiceRooms', initialRoom.id, 'bans'), limit(50)),
       (snap) => setBans(snap.docs.map((d) => d.data() as RoomBan)),
@@ -983,7 +992,7 @@ export const VoiceRoomModal: React.FC<{
       }
     );
     return unsub;
-  }, [initialRoom.id, isModerator]);
+  }, [initialRoom.id, isModerator, settingsOpen]);
 
   // Force seated user off seat when room switches to Video Mode
   const videoMode = Boolean(liveState?.videoMode);
@@ -1390,12 +1399,13 @@ export const VoiceRoomModal: React.FC<{
     return map;
   }, [members]);
 
-  // Listen to current user's relationships in real time
+  // Listen to current user's relationships in real time (only once joined & visible)
   useEffect(() => {
+    if (!hasJoinedRoom || minimized) return;
     const q = query(
       collection(db, 'relationships'),
       where('users', 'array-contains', profile.id),
-      limit(60)
+      limit(35)
     );
     const unsub = onSnapshot(
       q,
@@ -1409,12 +1419,15 @@ export const VoiceRoomModal: React.FC<{
       }
     );
     return unsub;
-  }, [profile.id]);
+  }, [profile.id, hasJoinedRoom, minimized]);
 
-  // Resolve public relationships for all occupied seat pairs in the room
+  // Resolve public relationships for occupied seat pairs (deferred + 5-min cache to cut read spikes)
   useEffect(() => {
+    if (!hasJoinedRoom || minimized) return;
+    const cachedEntries: Array<readonly [string, Relationship | null]> = [];
     const pairsToCheck: Array<{ pid: string }> = [];
     const occupiedEntries = Array.from(seatMap.entries());
+    const now = Date.now();
 
     for (let i = 0; i < occupiedEntries.length; i++) {
       for (let j = i + 1; j < occupiedEntries.length; j++) {
@@ -1423,38 +1436,65 @@ export const VoiceRoomModal: React.FC<{
         if (!occA || !occB || occA.userId === occB.userId) continue;
         if (occA.userId === profile.id || occB.userId === profile.id) continue;
         const pid = pairId(occA.userId, occB.userId);
-        if (!fetchedPairIdsRef.current.has(pid)) {
+        if (fetchedPairIdsRef.current.has(pid)) continue;
+        const cached = seatRelationCache.get(pid);
+        if (cached && now - cached.ts < SEAT_RELATION_CACHE_TTL_MS) {
           fetchedPairIdsRef.current.add(pid);
-          pairsToCheck.push({ pid });
+          cachedEntries.push([pid, cached.rel]);
+          continue;
         }
+        fetchedPairIdsRef.current.add(pid);
+        pairsToCheck.push({ pid });
       }
     }
-    if (pairsToCheck.length === 0) return;
 
-    // Cap at 40 pairs per batch to avoid read spikes
-    const batch = pairsToCheck.slice(0, 40);
-
-    Promise.all(
-      batch.map(async ({ pid }) => {
-        try {
-          const snap = await getDoc(doc(db, 'relationships', pid));
-          if (!snap.exists()) return [pid, null] as const;
-          return [pid, { ...(snap.data() as Omit<Relationship, 'id'>), id: snap.id }] as const;
-        } catch {
-          fetchedPairIdsRef.current.delete(pid);
-          return [pid, null] as const;
-        }
-      })
-    ).then((entries) => {
+    if (cachedEntries.length > 0) {
       setSeatRelations((prev) => {
         const next = { ...prev };
-        entries.forEach(([pid, rel]) => {
+        cachedEntries.forEach(([pid, rel]) => {
           next[pid] = rel;
         });
         return next;
       });
-    });
-  }, [seatMap, profile.id]);
+    }
+
+    if (pairsToCheck.length === 0) return;
+
+    // Defer slightly so room stage & audio initialize first, and cap batch to 20 reads
+    const batch = pairsToCheck.slice(0, 20);
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      Promise.all(
+        batch.map(async ({ pid }) => {
+          try {
+            const snap = await getDoc(doc(db, 'relationships', pid));
+            const rel = snap.exists()
+              ? ({ ...(snap.data() as Omit<Relationship, 'id'>), id: snap.id } as Relationship)
+              : null;
+            seatRelationCache.set(pid, { rel, ts: Date.now() });
+            return [pid, rel] as const;
+          } catch {
+            fetchedPairIdsRef.current.delete(pid);
+            return [pid, null] as const;
+          }
+        })
+      ).then((entries) => {
+        if (cancelled) return;
+        setSeatRelations((prev) => {
+          const next = { ...prev };
+          entries.forEach(([pid, rel]) => {
+            next[pid] = rel;
+          });
+          return next;
+        });
+      });
+    }, 750);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [seatMap, profile.id, hasJoinedRoom, minimized]);
 
   const myRelationMap = useMemo(() => {
     const map = new Map<string, Relationship>();
@@ -1714,16 +1754,23 @@ export const VoiceRoomModal: React.FC<{
     emitFffEvent('share', { roomId: room.id, roomShortId });
     const roomUrl = getPublicRoomShareUrl(room.id);
     const txt = `انضم لغرفتي الصوتية "${room.title}" في FFF KSA (ID: ${roomShortId})\n${roomUrl}`;
-    try {
-      if (navigator.share) {
+    if (navigator.share) {
+      try {
         await navigator.share({ title: room.title, text: txt, url: roomUrl });
         return;
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') {
+          return;
+        }
+        // Fallback to clipboard if share API fails for a non-cancel reason
       }
+    }
+    try {
       await navigator.clipboard.writeText(txt);
       triggerFxOverlay('', 'تم نسخ رابط الغرفة');
       showToast('تم نسخ رابط ودعوة الغرفة', 'success');
     } catch {
-      showToast('تم نسخ دعوة الغرفة', 'gold');
+      showToast(`معرّف الغرفة: ${roomShortId}`, 'gold');
     }
   };
 
@@ -2795,10 +2842,30 @@ export const VoiceRoomModal: React.FC<{
             )}
 
             {/* Live PK Battle Bar */}
-            {pkState?.isActive && (
-              <div className="mx-2 bg-white/[0.06] border border-[#D4AF37]/35 rounded-2xl p-2.5 space-y-1.5 relative overflow-hidden">
+            {pkState?.isActive && (() => {
+              const totalPkPts = pkState.teamAScore + pkState.teamBScore;
+              const teamAPct =
+                totalPkPts === 0
+                  ? 50
+                  : Math.max(12, Math.min(88, (pkState.teamAScore / totalPkPts) * 100));
+              const isFinalRush = pkSecondsLeft !== null && pkSecondsLeft > 0 && pkSecondsLeft <= 15;
+              const leader: 'A' | 'B' | 'tie' =
+                pkState.teamAScore > pkState.teamBScore
+                  ? 'A'
+                  : pkState.teamBScore > pkState.teamAScore
+                    ? 'B'
+                    : 'tie';
+              return (
+              <div
+                className={`mx-2 rounded-2xl p-2.5 space-y-1.5 relative overflow-hidden border transition-colors ${
+                  isFinalRush
+                    ? 'bg-[#2A1016]/85 border-[#F43F5E]/70 shadow-[0_0_24px_rgba(244,63,94,0.28)]'
+                    : 'bg-white/[0.06] border-[#D4AF37]/35'
+                }`}
+              >
                 <div className="flex items-center justify-between text-[11px] font-extrabold gap-1">
                   <span className="text-[#F6E3A1] truncate flex items-center gap-1.5">
+                    {leader === 'A' && <Crown className="w-3 h-3 text-[#F5B82E] shrink-0" />}
                     <span>{pkState.teamAName} ({formatNum(pkState.teamAScore)})</span>
                     {pkBurstNotice?.team === 'A' && (
                       <span className="px-1.5 py-0.5 rounded-md bg-[#D4AF37] text-black text-[9px] font-black animate-[seatBubblePop_240ms_ease-out]">
@@ -2806,9 +2873,17 @@ export const VoiceRoomModal: React.FC<{
                       </span>
                     )}
                   </span>
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#F0516B]/20 text-[#FF8C90] text-[10px] tabular-nums shrink-0">
+                  <span
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] tabular-nums shrink-0 ${
+                      isFinalRush
+                        ? 'bg-[#F43F5E] text-white font-black animate-pulse'
+                        : 'bg-[#F0516B]/20 text-[#FF8C90]'
+                    }`}
+                  >
                     <Flame className="w-3 h-3" />
-                    PK {pkSecondsLeft !== null && pkSecondsLeft > 0 ? fmtSec(pkSecondsLeft) : 'منتهي'}
+                    {isFinalRush
+                      ? `حاسمة ${fmtSec(pkSecondsLeft)}`
+                      : `PK ${pkSecondsLeft !== null && pkSecondsLeft > 0 ? fmtSec(pkSecondsLeft) : 'منتهي'}`}
                   </span>
                   <span className="text-[#4FC3FF] truncate flex items-center gap-1.5">
                     {pkBurstNotice?.team === 'B' && (
@@ -2817,24 +2892,18 @@ export const VoiceRoomModal: React.FC<{
                       </span>
                     )}
                     <span>{pkState.teamBName} ({formatNum(pkState.teamBScore)})</span>
+                    {leader === 'B' && <Crown className="w-3 h-3 text-[#4FC3FF] shrink-0" />}
                   </span>
                 </div>
-                <div className="h-2 rounded-full bg-[#4FC3FF]/35 overflow-hidden flex">
+                <div className="relative h-2.5 rounded-full bg-[#4FC3FF]/35 overflow-hidden flex">
                   <div
                     className="h-full bg-gradient-to-l from-[#F0516B] to-[#D4AF37] transition-all duration-300"
-                    style={{
-                      width: `${
-                        pkState.teamAScore + pkState.teamBScore === 0
-                          ? 50
-                          : Math.max(
-                              12,
-                              Math.min(
-                                88,
-                                (pkState.teamAScore / (pkState.teamAScore + pkState.teamBScore)) * 100
-                              )
-                            )
-                      }%`,
-                    }}
+                    style={{ width: `${teamAPct}%` }}
+                  />
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-1/2 -translate-y-1/2 w-2 h-3.5 rounded-full bg-white shadow-[0_0_8px_rgba(255,255,255,0.9)] transition-all duration-300"
+                    style={{ right: `calc(${teamAPct}% - 4px)` }}
                   />
                 </div>
                 <div className="flex items-center justify-between gap-1.5 flex-wrap">
@@ -2881,7 +2950,8 @@ export const VoiceRoomModal: React.FC<{
                   </div>
                 </div>
               </div>
-            )}
+              );
+            })()}
 
             {/* Video Mode Stage vs 4x4 Dashed Mic Seats */}
             {videoMode ? (
@@ -3827,8 +3897,7 @@ export const VoiceRoomModal: React.FC<{
             showToast('بدء تحدي PK غير مفعل لصلاحيتك حالياً.', 'error');
             return;
           }
-          await startRoomPk(room.id, 'الفريق الذهبي', 'الفريق الملكي');
-          showToast('بدأ تحدي PK المباشر!', 'success');
+          setPkSetupOpen(true);
         }}
         onOpenPoll={() => {
           if (!canManageMedia) {
@@ -3849,6 +3918,15 @@ export const VoiceRoomModal: React.FC<{
         }}
         onOpenSettings={() => setSettingsOpen(true)}
         onLeaveRoom={() => void handleLeaveRoom()}
+      />
+
+      <RoomPkSetupModal
+        open={pkSetupOpen}
+        onClose={() => setPkSetupOpen(false)}
+        onStartPk={async (teamA, teamB, durationSec) => {
+          await startRoomPk(room.id, teamA, teamB, durationSec);
+          showToast(`بدأ تحدي ${teamA} × ${teamB}!`, 'success');
+        }}
       />
 
       {/* Modular Music Player Sheet */}
@@ -4190,6 +4268,40 @@ export const VoiceRoomModal: React.FC<{
         }
       >
         <div className="space-y-3">
+          {isModerator && canMuteMembers && (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  const allMuted = activeSeatIndices.every((idx) => globalMutedSeats.includes(idx));
+                  const next = allMuted ? [] : [...activeSeatIndices];
+                  await syncRoomLiveState(room.id, profile.id, { mutedSeats: next });
+                  showToast(
+                    allMuted ? 'تم إلغاء كتم جميع المقاعد.' : 'تم كتم جميع المقاعد فوراً.',
+                    'gold'
+                  );
+                }}
+                className={`flex-1 min-h-[40px] px-3 rounded-xl border text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-all active:scale-95 cursor-pointer ${
+                  activeSeatIndices.every((idx) => globalMutedSeats.includes(idx))
+                    ? 'bg-[#2DD4BF]/15 border-[#2DD4BF]/40 text-[#5EEAD4]'
+                    : 'bg-[#F5B82E]/12 border-[#F5B82E]/35 text-[#FDE68A]'
+                }`}
+              >
+                {activeSeatIndices.every((idx) => globalMutedSeats.includes(idx)) ? (
+                  <>
+                    <Mic className="w-3.5 h-3.5" />
+                    <span>فتح جميع المايكات</span>
+                  </>
+                ) : (
+                  <>
+                    <MicOff className="w-3.5 h-3.5" />
+                    <span>كتم جميع المايكات</span>
+                  </>
+                )}
+              </button>
+            </div>
+          )}
+
           {handRaisedMembers.length > 0 && (
             <SegmentedTabs
               fullWidth
@@ -4203,65 +4315,122 @@ export const VoiceRoomModal: React.FC<{
           )}
 
           <div className="space-y-2.5">
-            {shownListeners.map((m) => (
-              <div
-                key={m.userId}
-                className="w-full flex items-center justify-between p-3 rounded-2xl bg-[#1C1C23] border border-white/[0.07] gap-2"
-              >
-                <button
-                  type="button"
-                  onClick={() => {
-                    setListenersOpen(false);
-                    setSelectedMember(m);
-                  }}
-                  className="flex items-center gap-3 text-right flex-1 min-w-0 cursor-pointer"
+            {shownListeners.map((m) => {
+              const canActOnRow = isModerator && m.userId !== profile.id && m.role !== 'host';
+              return (
+                <div
+                  key={m.userId}
+                  className="w-full flex items-center justify-between p-3 rounded-2xl bg-[#1C1C23] border border-white/[0.07] gap-2"
                 >
-                  <GoldAvatar url={m.avatarUrl} name={m.displayName} size="sm" frameId={m.activeFrameId} vipLevel={m.vipLevel} />
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <VipUsername
-                        name={m.displayName}
-                        vipLevel={m.vipLevel}
-                        className="font-bold text-sm"
-                      />
-                      <VipBadge level={m.vipLevel} size="sm" />
-                    </div>
-                    <span className="text-xs text-[#9A9AA6]">
-                      {m.seatNumber !== null ? `على مقعد ${m.seatNumber + 1}` : 'مستمع'}
-                    </span>
-                  </div>
-                </button>
-
-                {m.handRaised && isModerator && firstOpenSeatIdx !== null ? (
                   <button
                     type="button"
-                    onClick={async () => {
-                      await sendRoomMessage({
-                        roomId: room.id,
-                        profile,
-                        type: 'system',
-                        giftName: 'seat_invite',
-                        giftCoins: firstOpenSeatIdx + 1,
-                        recipientName: m.displayName,
-                        text: `📢 دعوة إلى ${m.displayName} للجلوس على المقعد ${firstOpenSeatIdx + 1}`,
-                      });
+                    onClick={() => {
                       setListenersOpen(false);
-                      showToast(`تمت دعوة ${m.displayName} للمقعد ${firstOpenSeatIdx + 1}`, 'success');
+                      setSelectedMember(m);
                     }}
-                    className="min-h-[36px] px-3 rounded-xl lux-teal-gradient text-black text-xs font-black shrink-0 cursor-pointer"
+                    className="flex items-center gap-3 text-right flex-1 min-w-0 cursor-pointer"
                   >
-                    دعوة لمقعد {firstOpenSeatIdx + 1}
+                    <GoldAvatar url={m.avatarUrl} name={m.displayName} size="sm" frameId={m.activeFrameId} vipLevel={m.vipLevel} />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <VipUsername
+                          name={m.displayName}
+                          vipLevel={m.vipLevel}
+                          className="font-bold text-sm"
+                        />
+                        <VipBadge level={m.vipLevel} size="sm" />
+                      </div>
+                      <span className="text-xs text-[#9A9AA6]">
+                        {m.seatNumber !== null ? `على مقعد ${m.seatNumber + 1}` : 'مستمع'}
+                        {m.mutedByModerator ? ' · مكتوم' : ''}
+                      </span>
+                    </div>
                   </button>
-                ) : (
-                  m.handRaised && (
-                    <span className="px-2.5 py-1 rounded-full bg-[#F5B82E]/20 text-[#F5B82E] text-xs font-bold inline-flex items-center gap-1 shrink-0">
-                      <Hand className="w-3.5 h-3.5" />
-                      يطلب مايك
-                    </span>
-                  )
-                )}
-              </div>
-            ))}
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {m.handRaised && isModerator && firstOpenSeatIdx !== null ? (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await sendRoomMessage({
+                            roomId: room.id,
+                            profile,
+                            type: 'system',
+                            giftName: 'seat_invite',
+                            giftCoins: firstOpenSeatIdx + 1,
+                            recipientName: m.displayName,
+                            text: `📢 دعوة إلى ${m.displayName} للجلوس على المقعد ${firstOpenSeatIdx + 1}`,
+                          });
+                          setListenersOpen(false);
+                          showToast(`تمت دعوة ${m.displayName} للمقعد ${firstOpenSeatIdx + 1}`, 'success');
+                        }}
+                        className="min-h-[34px] px-2.5 rounded-xl lux-teal-gradient text-black text-[11px] font-black shrink-0 cursor-pointer"
+                      >
+                        دعوة
+                      </button>
+                    ) : (
+                      m.handRaised && (
+                        <span className="px-2 py-1 rounded-full bg-[#F5B82E]/20 text-[#F5B82E] text-[11px] font-bold inline-flex items-center gap-1 shrink-0">
+                          <Hand className="w-3 h-3" />
+                          يطلب مايك
+                        </span>
+                      )
+                    )}
+
+                    {canActOnRow && canMuteMembers && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const action = m.mutedByModerator ? 'unmute' : 'mute';
+                          await moderateMember({
+                            roomId: room.id,
+                            targetUserId: m.userId,
+                            targetCurrentRole: m.role,
+                            targetSeatNumber: m.seatNumber,
+                            action,
+                            actorName: profile.displayName,
+                            targetDisplayName: m.displayName,
+                          });
+                          showToast(action === 'mute' ? `تم كتم ${m.displayName}` : `تم فك كتم ${m.displayName}`, 'success');
+                        }}
+                        aria-label={m.mutedByModerator ? 'فك كتم العضو' : 'كتم العضو'}
+                        title={m.mutedByModerator ? 'فك الكتم' : 'كتم'}
+                        className={`w-9 h-9 rounded-xl border flex items-center justify-center active:scale-95 transition-all cursor-pointer ${
+                          m.mutedByModerator
+                            ? 'bg-[#2DD4BF]/15 border-[#2DD4BF]/40 text-[#5EEAD4]'
+                            : 'bg-[#F5B82E]/10 border-[#F5B82E]/30 text-[#FDE68A]'
+                        }`}
+                      >
+                        {m.mutedByModerator ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
+                      </button>
+                    )}
+
+                    {canActOnRow && canKickBan && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await moderateMember({
+                            roomId: room.id,
+                            targetUserId: m.userId,
+                            targetCurrentRole: m.role,
+                            targetSeatNumber: m.seatNumber,
+                            action: 'kick',
+                            actorName: profile.displayName,
+                            targetDisplayName: m.displayName,
+                          });
+                          showToast(`تم طرد ${m.displayName}`, 'success');
+                        }}
+                        aria-label="طرد العضو"
+                        title="طرد من الغرفة"
+                        className="w-9 h-9 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-300 flex items-center justify-center active:scale-95 transition-all cursor-pointer"
+                      >
+                        <UserMinus className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
             {shownListeners.length === 0 && (
               <p className="text-center text-sm text-[#9A9AA6] py-6">لا يوجد أعضاء في هذه القائمة.</p>
             )}

@@ -6,8 +6,6 @@ import {
   getFirestore,
   initializeFirestore,
   memoryLocalCache,
-  persistentLocalCache,
-  persistentMultipleTabManager,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
@@ -20,26 +18,12 @@ function createFirestoreInstance() {
       {
         experimentalAutoDetectLongPolling: true,
         ignoreUndefinedProperties: true,
-        localCache: persistentLocalCache({
-          tabManager: persistentMultipleTabManager(),
-        }),
+        localCache: memoryLocalCache(),
       },
       firebaseConfig.firestoreDatabaseId
     );
   } catch {
-    try {
-      return initializeFirestore(
-        app,
-        {
-          experimentalAutoDetectLongPolling: true,
-          ignoreUndefinedProperties: true,
-          localCache: memoryLocalCache(),
-        },
-        firebaseConfig.firestoreDatabaseId
-      );
-    } catch {
-      return getFirestore(app, firebaseConfig.firestoreDatabaseId);
-    }
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
   }
 }
 
@@ -124,18 +108,3 @@ async function testConnection() {
 }
 
 void testConnection();
-
-if (typeof document !== 'undefined') {
-  let lastVisibleAt = Date.now();
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') {
-      const awayMs = Date.now() - lastVisibleAt;
-      lastVisibleAt = Date.now();
-      if (awayMs > 45000 && navigator.onLine !== false) {
-        void getDocFromServer(doc(db, 'test', 'connection')).catch(() => {});
-      }
-    } else {
-      lastVisibleAt = Date.now();
-    }
-  });
-}

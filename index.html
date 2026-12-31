@@ -1,9 +1,28 @@
 <!doctype html>
-<html lang="ar" dir="rtl">
+<html lang="ar" dir="rtl" class="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <meta name="theme-color" content="#0A0A0F" />
+    <meta name="theme-color" content="#07070A" />
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('fff_theme');
+          var root = document.documentElement;
+          if (t === 'light') {
+            root.classList.remove('dark');
+            root.style.colorScheme = 'light';
+            root.dataset.theme = 'light';
+            var m = document.querySelector('meta[name="theme-color"]');
+            if (m) m.setAttribute('content', '#F5F3EE');
+          } else {
+            root.classList.add('dark');
+            root.style.colorScheme = 'dark';
+            root.dataset.theme = 'dark';
+          }
+        } catch (e) {}
+      })();
+    </script>
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -11,11 +30,52 @@
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <title>FFF KSA — غرف الدردشة الصوتية الفاخرة</title>
-    <meta name="description" content="منصة FFF KSA الفاخرة للغرف الصوتية والمجتمع والهدايا ونظام VIP" />
-    <meta property="og:title" content="FFF KSA — غرف الدردشة الصوتية الفاخرة" />
-    <meta property="og:description" content="منصة FFF KSA الفاخرة للغرف الصوتية والمجتمع والهدايا ونظام VIP" />
+    <meta
+      name="description"
+      content="منصة FFF KSA الفاخرة لغرف الدردشة الصوتية الحية، التواصل الاجتماعي، الهدايا التفاعلية، اللحظات، الألعاب، ونظام VIP الحصري بتجربة عربية سلسة."
+    />
+    <meta name="keywords" content="FFF KSA, غرف صوتية, دردشة صوتية, هدايا, VIP, مجتمع عربي, لحظات, كاندي بوم" />
+    <meta name="robots" content="index, follow" />
+    <meta name="application-name" content="FFF KSA" />
+    <meta property="og:site_name" content="FFF KSA" />
+    <meta property="og:locale" content="ar_SA" />
     <meta property="og:type" content="website" />
+    <meta property="og:title" content="FFF KSA — غرف الدردشة الصوتية الفاخرة" />
+    <meta
+      property="og:description"
+      content="انضم إلى منصة FFF KSA لغرف الدردشة الصوتية الحية، الهدايا التفاعلية، اللحظات، الألعاب، ومزايا VIP الحصرية."
+    />
+    <meta property="og:image" content="/og-image.jpg" />
+    <meta property="og:image:type" content="image/jpeg" />
+    <meta property="og:image:width" content="1376" />
+    <meta property="og:image:height" content="768" />
+    <meta property="og:image:alt" content="شعار تاج FFF KSA الذهبي مع موجات صوتية فاخرة" />
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="FFF KSA — غرف الدردشة الصوتية الفاخرة" />
+    <meta
+      name="twitter:description"
+      content="منصة FFF KSA لغرف الدردشة الصوتية الحية، الهدايا التفاعلية، اللحظات، الألعاب، ومزايا VIP الحصرية."
+    />
+    <meta name="twitter:image" content="/og-image.jpg" />
+    <meta name="twitter:image:alt" content="شعار تاج FFF KSA الذهبي مع موجات صوتية فاخرة" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "FFF KSA",
+        "alternateName": "منصة FFF KSA VIP",
+        "description": "منصة FFF KSA الفاخرة لغرف الدردشة الصوتية الحية، التواصل الاجتماعي، الهدايا التفاعلية، اللحظات، الألعاب، ونظام VIP الحصري.",
+        "applicationCategory": "SocialNetworkingApplication",
+        "operatingSystem": "Web, iOS, Android",
+        "inLanguage": "ar",
+        "image": "/og-image.jpg",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "SAR"
+        }
+      }
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -23,7 +83,7 @@
       rel="stylesheet"
     />
   </head>
-  <body class="bg-[#0A0A0F] text-[#F7F3E8] antialiased selection:bg-[#D4AF37]/30 selection:text-[#F5DE9A]">
+  <body class="bg-[#F5F3EE] text-[#15161D] dark:bg-[#07070A] dark:text-[#F4F4F7] antialiased selection:bg-[#D4AF37]/30 selection:text-[#92580A] dark:selection:text-[#F5DE9A]">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

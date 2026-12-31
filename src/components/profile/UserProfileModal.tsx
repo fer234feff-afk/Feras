@@ -54,7 +54,7 @@ import {
 } from '../../types/app';
 import { CreateRelationSheet } from '../relations/CreateRelationSheet';
 import { RelationDetailModal } from '../relations/RelationDetailModal';
-import { ConfirmDialogModal, PublicIdBadge, useToast } from '../ui/LuxUI';
+import { ConfirmDialogModal, PublicIdBadge, StaffProfileBanner, VipUsername, useToast } from '../ui/LuxUI';
 
 export interface FFFProfileBridge {
   set: (next: Record<string, unknown>) => void;
@@ -88,6 +88,74 @@ interface AggregatedSupporter {
   senderId: string;
   senderName: string;
   totalCoins: number;
+  updatedAt?: unknown;
+}
+
+function dedupeActiveRelations(list: Relationship[], targetUid: string): Relationship[] {
+  const byPair = new Map<string, Relationship>();
+  const seenIds = new Set<string>();
+  for (const rel of list) {
+    if (!rel || !rel.id || seenIds.has(rel.id)) continue;
+    if (rel.status !== 'active') continue;
+    if (!rel.requesterId || !rel.addresseeId || rel.requesterId === rel.addresseeId) continue;
+    if (!Array.isArray(rel.users) || !rel.users.includes(targetUid)) continue;
+    seenIds.add(rel.id);
+    const key = pairId(rel.requesterId, rel.addresseeId);
+    const existing = byPair.get(key);
+    if (!existing || (rel.interactionPoints || 0) > (existing.interactionPoints || 0)) {
+      byPair.set(key, rel);
+    }
+  }
+  return Array.from(byPair.values()).sort(
+    (a, b) => (b.interactionPoints || 0) - (a.interactionPoints || 0)
+  );
+}
+
+function dedupeAndSortSupporters(list: AggregatedSupporter[]): AggregatedSupporter[] {
+  const bySender = new Map<string, AggregatedSupporter>();
+  for (const item of list) {
+    if (!item.senderId) continue;
+    const coins = Number(item.totalCoins) || 0;
+    if (coins <= 0) continue;
+    const cleanName = (item.senderName || '').trim() || 'عضو';
+    const prev = bySender.get(item.senderId);
+    if (!prev) {
+      bySender.set(item.senderId, {
+        senderId: item.senderId,
+        senderName: cleanName,
+        totalCoins: coins,
+        updatedAt: item.updatedAt,
+      });
+    } else {
+      const prevMs = tsMillis(prev.updatedAt);
+      const nextMs = tsMillis(item.updatedAt);
+      bySender.set(item.senderId, {
+        senderId: item.senderId,
+        senderName: cleanName !== 'عضو' ? cleanName : prev.senderName,
+        totalCoins: Math.max(prev.totalCoins, coins),
+        updatedAt: nextMs >= prevMs ? item.updatedAt : prev.updatedAt,
+      });
+    }
+  }
+  return Array.from(bySender.values()).sort((a, b) => {
+    const diff = b.totalCoins - a.totalCoins;
+    if (diff !== 0) return diff;
+    return tsMillis(b.updatedAt) - tsMillis(a.updatedAt);
+  });
+}
+
+function dedupeAndSortRooms(list: VoiceRoom[]): VoiceRoom[] {
+  const byId = new Map<string, VoiceRoom>();
+  for (const room of list) {
+    if (!room || !room.id || !room.isActive) continue;
+    if (!byId.has(room.id)) {
+      byId.set(room.id, {
+        ...room,
+        title: (room.title || '').trim() || 'غرفة صوتية',
+      });
+    }
+  }
+  return Array.from(byId.values()).sort((a, b) => (b.memberCount || 0) - (a.memberCount || 0));
 }
 
 function emitProfileEvent(type: string, data: Record<string, unknown> = {}): void {
@@ -340,14 +408,24 @@ export const UserProfileModal: React.FC<{
   const [followBusy, setFollowBusy] = useState(false);
 
   const [friendStatus, setFriendStatus] = useState<'none' | 'pending' | 'accepted'>('none');
+  const [friendBusy, setFriendBusy] = useState(false);
+  const [acceptRelBusy, setAcceptRelBusy] = useState(false);
+  const [msgBusy, setMsgBusy] = useState(false);
+  const [enteringRoomId, setEnteringRoomId] = useState<string | null>(null);
   const [sharedRel, setSharedRel] = useState<Relationship | null>(null);
   const [publicRels, setPublicRels] = useState<Relationship[]>([]);
+  const [relsLoading, setRelsLoading] = useState(false);
+  const [relsError, setRelsError] = useState(false);
   const [userMoments, setUserMoments] = useState<MomentPost[]>([]);
   const [hasMoreMoments, setHasMoreMoments] = useState(false);
   const [loadingMoreMoments, setLoadingMoreMoments] = useState(false);
   const momentsCursorRef = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
   const [supporters, setSupporters] = useState<AggregatedSupporter[]>([]);
+  const [supportersLoading, setSupportersLoading] = useState(false);
+  const [supportersError, setSupportersError] = useState(false);
   const [userRooms, setUserRooms] = useState<VoiceRoom[]>([]);
+  const [roomsLoading, setRoomsLoading] = useState(false);
+  const [roomsError, setRoomsError] = useState(false);
 
   const [createRelOpen, setCreateRelOpen] = useState(false);
   const [detailRel, setDetailRel] = useState<Relationship | null>(null);
@@ -371,6 +449,8 @@ export const UserProfileModal: React.FC<{
   const [bridgeOverride, setBridgeOverride] = useState<ProfileBridgeOverride | null>(null);
   const [coverFailed, setCoverFailed] = useState(false);
   const visitRecordedForRef = useRef<string | null>(null);
+  const activeTargetIdRef = useRef<string | null>(null);
+  const profileNavBusyRef = useRef(false);
 
   const tabsContainerRef = useRef<HTMLDivElement | null>(null);
   const momentsTabBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -383,6 +463,8 @@ export const UserProfileModal: React.FC<{
   const { showToast } = useToast();
 
   const reloadRelationState = async (uid: string) => {
+    setRelsLoading(true);
+    setRelsError(false);
     try {
       const [directSnap, pubSnap] = await Promise.all([
         uid !== me.id ? getDoc(doc(db, 'relationships', pairId(me.id, uid))) : Promise.resolve(null),
@@ -396,6 +478,7 @@ export const UserProfileModal: React.FC<{
           )
         ),
       ]);
+      if (activeTargetIdRef.current !== uid) return;
       if (directSnap && directSnap.exists()) {
         setSharedRel({
           ...(directSnap.data() as Omit<Relationship, 'id'>),
@@ -404,13 +487,113 @@ export const UserProfileModal: React.FC<{
       } else {
         setSharedRel(null);
       }
-      setPublicRels(
-        pubSnap.docs
-          .map((d) => ({ ...(d.data() as Omit<Relationship, 'id'>), id: d.id }))
-          .filter((r) => r.status === 'active')
-      );
+      const rawRels = pubSnap.docs.map((d) => ({
+        ...(d.data() as Omit<Relationship, 'id'>),
+        id: d.id,
+      }));
+      setPublicRels(dedupeActiveRelations(rawRels, uid));
     } catch {
-      // Non-blocking relation fetch
+      if (activeTargetIdRef.current !== uid) return;
+      setPublicRels([]);
+      setRelsError(true);
+    } finally {
+      if (activeTargetIdRef.current === uid) {
+        setRelsLoading(false);
+      }
+    }
+  };
+
+  const loadSupporters = async (uid: string) => {
+    setSupportersLoading(true);
+    setSupportersError(false);
+    try {
+      const supportersSnap = await getDocs(
+        query(
+          collection(db, 'profiles', uid, 'supporters'),
+          orderBy('totalCoins', 'desc'),
+          limit(20)
+        )
+      );
+      if (activeTargetIdRef.current !== uid) return;
+
+      if (!supportersSnap.empty) {
+        const mapped: AggregatedSupporter[] = supportersSnap.docs.map((d) => {
+          const s = d.data() as Partial<AggregatedSupporter>;
+          return {
+            senderId: s.senderId || d.id,
+            senderName: (s.senderName || '').trim() || 'عضو',
+            totalCoins: Number(s.totalCoins) || 0,
+            updatedAt: s.updatedAt,
+          };
+        });
+        setSupporters(dedupeAndSortSupporters(mapped).slice(0, 20));
+      } else if (uid === me.id) {
+        // Fallback only for own gifts when pre-aggregated supporters subcollection has no historical records yet
+        const ownGiftsSnap = await getDocs(
+          query(
+            collection(db, 'gifts'),
+            where('recipientId', '==', me.id),
+            orderBy('createdAt', 'desc'),
+            limit(100)
+          )
+        );
+        if (activeTargetIdRef.current !== uid) return;
+        const totals = new Map<string, AggregatedSupporter>();
+        for (const d of ownGiftsSnap.docs) {
+          const g = d.data() as GiftRecord;
+          if (!g.senderId || (g.coinCost || 0) <= 0) continue;
+          const prev = totals.get(g.senderId);
+          const prevMs = tsMillis(prev?.updatedAt);
+          const nextMs = tsMillis(g.createdAt);
+          totals.set(g.senderId, {
+            senderId: g.senderId,
+            senderName: prev?.senderName || (g.senderName || '').trim() || 'عضو',
+            totalCoins: (prev?.totalCoins || 0) + (g.coinCost || 0),
+            updatedAt: nextMs >= prevMs ? g.createdAt : prev?.updatedAt,
+          });
+        }
+        setSupporters(dedupeAndSortSupporters(Array.from(totals.values())).slice(0, 20));
+      } else {
+        setSupporters([]);
+      }
+    } catch {
+      if (activeTargetIdRef.current !== uid) return;
+      setSupporters([]);
+      setSupportersError(true);
+    } finally {
+      if (activeTargetIdRef.current === uid) {
+        setSupportersLoading(false);
+      }
+    }
+  };
+
+  const loadUserRooms = async (uid: string) => {
+    setRoomsLoading(true);
+    setRoomsError(false);
+    try {
+      const roomsSnap = await getDocs(
+        query(
+          collection(db, 'voiceRooms'),
+          where('ownerId', '==', uid),
+          where('isActive', '==', true),
+          orderBy('memberCount', 'desc'),
+          limit(20)
+        )
+      );
+      if (activeTargetIdRef.current !== uid) return;
+      const list = roomsSnap.docs.map((d) => ({
+        ...(d.data() as Omit<VoiceRoom, 'id'>),
+        id: d.id,
+      }));
+      setUserRooms(dedupeAndSortRooms(list));
+    } catch {
+      if (activeTargetIdRef.current !== uid) return;
+      setUserRooms([]);
+      setRoomsError(true);
+    } finally {
+      if (activeTargetIdRef.current === uid) {
+        setRoomsLoading(false);
+      }
     }
   };
 
@@ -423,6 +606,7 @@ export const UserProfileModal: React.FC<{
           ? getDoc(doc(db, 'userFollows', followDocId(me.id, uid)))
           : Promise.resolve(null),
       ]);
+      if (activeTargetIdRef.current !== uid) return;
       setFollowersCount(followersCountSnap.data().count);
       setFollowingCount(followingCountSnap.data().count);
       setIsFollowing(Boolean(followStateSnap && followStateSnap.exists()));
@@ -441,6 +625,7 @@ export const UserProfileModal: React.FC<{
           limit(15)
         )
       );
+      if (activeTargetIdRef.current !== uid) return;
       const list = snap.docs.map((d) => ({ ...(d.data() as Omit<MomentPost, 'id'>), id: d.id }));
       setUserMoments(list);
       momentsCursorRef.current = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
@@ -495,16 +680,27 @@ export const UserProfileModal: React.FC<{
   }, [targetUserId]);
 
   useEffect(() => {
+    activeTargetIdRef.current = targetUserId;
     if (!targetUserId) {
       setTarget(null);
       setTab('about');
       setViewAllSection(null);
       setFriendStatus('none');
+      setFriendBusy(false);
+      setAcceptRelBusy(false);
+      setMsgBusy(false);
+      setEnteringRoomId(null);
       setSharedRel(null);
       setPublicRels([]);
+      setRelsLoading(false);
+      setRelsError(false);
       setUserMoments([]);
       setSupporters([]);
+      setSupportersLoading(false);
+      setSupportersError(false);
       setUserRooms([]);
+      setRoomsLoading(false);
+      setRoomsError(false);
       setFollowersCount(0);
       setFollowingCount(0);
       setVisitorsCount(0);
@@ -525,10 +721,23 @@ export const UserProfileModal: React.FC<{
     setGiftPicker(false);
     setBridgeOverride(null);
     setCoverFailed(false);
+    setEnteringRoomId(null);
+    setMsgBusy(false);
+    setFriendBusy(false);
+    setAcceptRelBusy(false);
+    setSharedRel(null);
+    setPublicRels([]);
+    setRelsError(false);
+    setSupporters([]);
+    setSupportersError(false);
+    setUserRooms([]);
+    setRoomsError(false);
+    setFriendStatus('none');
 
     const unsubProfile = onSnapshot(
       doc(db, 'profiles', targetUserId),
       (snap) => {
+        if (activeTargetIdRef.current !== targetUserId) return;
         if (snap.exists()) {
           const data = snap.data() as UserProfile;
           setTarget(data);
@@ -542,6 +751,7 @@ export const UserProfileModal: React.FC<{
         setLoading(false);
       },
       () => {
+        if (activeTargetIdRef.current !== targetUserId) return;
         setLoading(false);
       }
     );
@@ -550,27 +760,11 @@ export const UserProfileModal: React.FC<{
     setHasMoreMoments(false);
     momentsCursorRef.current = null;
 
-    const loadAllExtras = async () => {
-      const [fSnap, supportersSnap, roomsSnap, visitsSnap] = await Promise.all([
+    const loadFriendshipAndVisits = async () => {
+      const [fSnap, visitsSnap] = await Promise.all([
         targetUserId !== me.id
           ? getDoc(doc(db, 'friendships', pairId(me.id, targetUserId))).catch(() => null)
           : Promise.resolve(null),
-        getDocs(
-          query(
-            collection(db, 'profiles', targetUserId, 'supporters'),
-            orderBy('totalCoins', 'desc'),
-            limit(20)
-          )
-        ).catch(() => null),
-        getDocs(
-          query(
-            collection(db, 'voiceRooms'),
-            where('ownerId', '==', targetUserId),
-            where('isActive', '==', true),
-            orderBy('memberCount', 'desc'),
-            limit(20)
-          )
-        ).catch(() => null),
         targetUserId === me.id
           ? getDocs(
               query(
@@ -583,63 +777,14 @@ export const UserProfileModal: React.FC<{
           : Promise.resolve(null),
       ]);
 
+      if (activeTargetIdRef.current !== targetUserId) return;
+
       if (fSnap) {
         if (fSnap.exists()) {
           setFriendStatus((fSnap.data() as Friendship).status);
         } else {
           setFriendStatus('none');
         }
-      }
-
-      if (supportersSnap && !supportersSnap.empty) {
-        setSupporters(
-          supportersSnap.docs.map((d) => {
-            const s = d.data() as Partial<AggregatedSupporter>;
-            return {
-              senderId: s.senderId || d.id,
-              senderName: s.senderName || 'عضو',
-              totalCoins: s.totalCoins || 0,
-            };
-          })
-        );
-      } else if (targetUserId === me.id) {
-        // Fallback only for own gifts when pre-aggregated supporters subcollection has no historical records yet
-        const ownGiftsSnap = await getDocs(
-          query(
-            collection(db, 'gifts'),
-            where('recipientId', '==', me.id),
-            orderBy('createdAt', 'desc'),
-            limit(100)
-          )
-        ).catch(() => null);
-        if (ownGiftsSnap) {
-          const totals = new Map<string, AggregatedSupporter>();
-          for (const d of ownGiftsSnap.docs) {
-            const g = d.data() as GiftRecord;
-            if (!g.senderId || (g.coinCost || 0) <= 0) continue;
-            const prev = totals.get(g.senderId);
-            totals.set(g.senderId, {
-              senderId: g.senderId,
-              senderName: prev?.senderName || g.senderName || 'عضو',
-              totalCoins: (prev?.totalCoins || 0) + (g.coinCost || 0),
-            });
-          }
-          setSupporters(
-            Array.from(totals.values())
-              .sort((a, b) => b.totalCoins - a.totalCoins)
-              .slice(0, 20)
-          );
-        } else {
-          setSupporters([]);
-        }
-      } else {
-        setSupporters([]);
-      }
-
-      if (roomsSnap) {
-        setUserRooms(
-          roomsSnap.docs.map((d) => ({ ...(d.data() as Omit<VoiceRoom, 'id'>), id: d.id }))
-        );
       }
 
       if (visitsSnap) {
@@ -654,8 +799,10 @@ export const UserProfileModal: React.FC<{
     };
 
     void Promise.all([
-      loadAllExtras(),
+      loadFriendshipAndVisits(),
       reloadRelationState(targetUserId),
+      loadSupporters(targetUserId),
+      loadUserRooms(targetUserId),
       loadFollowCounts(targetUserId),
       loadUserMoments(targetUserId),
     ]);
@@ -670,10 +817,13 @@ export const UserProfileModal: React.FC<{
     const syncIndicator = () => {
       const btn = tab === 'moments' ? momentsTabBtnRef.current : aboutTabBtnRef.current;
       if (!btn || !tabsContainerRef.current) return;
-      setTabIndicatorStyle({
-        left: btn.offsetLeft,
-        width: btn.offsetWidth,
-      });
+      const nextLeft = btn.offsetLeft;
+      const nextWidth = btn.offsetWidth;
+      setTabIndicatorStyle((prev) =>
+        prev.left === nextLeft && prev.width === nextWidth
+          ? prev
+          : { left: nextLeft, width: nextWidth }
+      );
     };
     syncIndicator();
     window.addEventListener('resize', syncIndicator);
@@ -689,8 +839,6 @@ export const UserProfileModal: React.FC<{
   const displayCover = bridgeOverride?.cover ?? target?.coverUrl ?? '';
   const displayBio = bridgeOverride?.bio ?? (target?.bio || 'لا توجد نبذة شخصية بعد.');
   const lvl = target ? vipLevelFor(target.vipPoints) : 0;
-  const isVerified =
-    bridgeOverride?.verified ?? Boolean(target && (target.role !== 'member' || lvl >= 1 || target.publicId > 0));
   const seedHue = bridgeOverride?.h ?? hueForSeed(target?.publicId || target?.id || displayName);
 
   const accountDays = useMemo(() => {
@@ -725,7 +873,7 @@ export const UserProfileModal: React.FC<{
       return bridgeOverride.relations.map(([name, level], i) => ({
         id: `br_rel_${i}`,
         partnerId: '',
-        partnerName: name,
+        partnerName: name || 'عضو',
         avatarUrl: '',
         level,
         badgeIcon: '💝',
@@ -748,8 +896,8 @@ export const UserProfileModal: React.FC<{
       return {
         id: rel.id,
         partnerId: isReq ? rel.addresseeId : rel.requesterId,
-        partnerName: isReq ? rel.addresseeName : rel.requesterName,
-        avatarUrl: isReq ? rel.addresseeAvatar : rel.requesterAvatar,
+        partnerName: (isReq ? rel.addresseeName : rel.requesterName) || 'عضو',
+        avatarUrl: (isReq ? rel.addresseeAvatar : rel.requesterAvatar) || '',
         level: relationLevelProgress(rel.interactionPoints).level,
         badgeIcon,
         rel,
@@ -762,15 +910,17 @@ export const UserProfileModal: React.FC<{
       return bridgeOverride.supporters.map(([name, amount], i) => ({
         id: `br_sup_${i}`,
         senderId: '',
-        name,
+        name: name || 'عضو',
         amount: typeof amount === 'number' ? formatNum(amount) : String(amount),
+        updatedAtLabel: '',
       }));
     }
     return supporters.map((s) => ({
       id: s.senderId,
       senderId: s.senderId,
-      name: s.senderName,
+      name: s.senderName || 'عضو',
       amount: formatNum(s.totalCoins),
+      updatedAtLabel: tsMillis(s.updatedAt) > 0 ? formatTimeAgo(s.updatedAt) : '',
     }));
   }, [bridgeOverride?.supporters, supporters]);
 
@@ -778,7 +928,7 @@ export const UserProfileModal: React.FC<{
     if (bridgeOverride?.rooms) {
       return bridgeOverride.rooms.map((title, i) => ({
         id: `br_rm_${i}`,
-        title,
+        title: title || 'غرفة صوتية',
         coverUrl: '',
         memberCount: 0,
         room: null as VoiceRoom | null,
@@ -786,7 +936,7 @@ export const UserProfileModal: React.FC<{
     }
     return userRooms.map((r) => ({
       id: r.id,
-      title: r.title,
+      title: r.title || 'غرفة صوتية',
       coverUrl: r.logoUrl || r.coverUrl || '',
       memberCount: r.memberCount || 0,
       room: r,
@@ -831,12 +981,71 @@ export const UserProfileModal: React.FC<{
     }
   };
 
+  const handleOpenProfile = (uid: string, closeDrawer = false) => {
+    if (!uid || profileNavBusyRef.current) return;
+    if (uid === target?.id) {
+      if (closeDrawer) setViewAllSection(null);
+      return;
+    }
+    if (!onOpenOtherProfile) return;
+    profileNavBusyRef.current = true;
+    if (closeDrawer) setViewAllSection(null);
+    onOpenOtherProfile(uid);
+    window.setTimeout(() => {
+      profileNavBusyRef.current = false;
+    }, 400);
+  };
+
+  const handleEnterRoomSafe = async (
+    rm: { id: string; title: string; room: VoiceRoom | null },
+    closeDrawer = false
+  ) => {
+    if (enteringRoomId) return;
+    if (!rm.room || !onEnterRoom) {
+      showToast('هذه الغرفة غير متاحة حالياً.', 'error');
+      return;
+    }
+    setEnteringRoomId(rm.id);
+    emitProfileEvent('openRoom', { roomId: rm.id, title: rm.title });
+    try {
+      const snap = await getDoc(doc(db, 'voiceRooms', rm.id));
+      if (!snap.exists()) {
+        setUserRooms((prev) => prev.filter((item) => item.id !== rm.id));
+        showToast('هذه الغرفة مغلقة أو لم تعد متاحة.', 'error');
+        return;
+      }
+      const freshRoom: VoiceRoom = {
+        ...(snap.data() as Omit<VoiceRoom, 'id'>),
+        id: snap.id,
+      };
+      if (!freshRoom.isActive) {
+        setUserRooms((prev) => prev.filter((item) => item.id !== rm.id));
+        showToast('هذه الغرفة مغلقة حالياً.', 'error');
+        return;
+      }
+      if (closeDrawer) setViewAllSection(null);
+      onClose();
+      onEnterRoom(freshRoom);
+    } catch {
+      showToast('تعذر التحقق من حالة الغرفة، حاول مجدداً.', 'error');
+    } finally {
+      setEnteringRoomId(null);
+    }
+  };
+
   const handleOpenDirectMessage = async () => {
-    if (!target || target.id === me.id) return;
-    emitProfileEvent('msg', { id: displayPublicId });
-    const cid = await getOrCreateConversation(me, target);
-    onClose();
-    onOpenConversation(cid, target.displayName);
+    if (!target || target.id === me.id || msgBusy) return;
+    setMsgBusy(true);
+    try {
+      emitProfileEvent('msg', { id: displayPublicId });
+      const cid = await getOrCreateConversation(me, target);
+      onClose();
+      onOpenConversation(cid, target.displayName);
+    } catch {
+      showToast('تعذر فتح المحادثة، حاول مجدداً.', 'error');
+    } finally {
+      setMsgBusy(false);
+    }
   };
 
   const openEditDialog = () => {
@@ -935,7 +1144,7 @@ export const UserProfileModal: React.FC<{
             {/* Bottom seamless gradient overlay merging cover into page bg #0e0d12 */}
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-0 bg-[linear-gradient(180deg,rgba(14,13,18,0.25)_0%,rgba(14,13,18,0.12)_38%,rgba(14,13,18,0.72)_78%,#0e0d12_100%)]"
+              className="pointer-events-none absolute inset-0 bg-[linear-gradient(180deg,rgba(14,13,18,0.34)_0%,rgba(14,13,18,0.14)_36%,rgba(14,13,18,0.78)_76%,#0e0d12_100%)]"
             />
 
             {/* Top-right Close Button (min 44px touch target) */}
@@ -944,7 +1153,7 @@ export const UserProfileModal: React.FC<{
               id="close"
               onClick={handleClose}
               aria-label="إغلاق"
-              className="absolute top-[calc(12px+env(safe-area-inset-top))] right-4 w-[44px] h-[44px] rounded-full bg-black/45 backdrop-blur-md border border-white/10 hover:bg-black/65 grid place-items-center text-white active:scale-[0.94] transition-all cursor-pointer"
+              className="absolute top-[calc(12px+env(safe-area-inset-top))] right-4 w-[44px] h-[44px] rounded-full bg-black/50 backdrop-blur-md border border-white/15 hover:bg-black/70 shadow-[inset_0_1px_0_rgba(255,255,255,0.14),0_8px_20px_rgba(0,0,0,0.4)] grid place-items-center text-white active:scale-[0.94] transition-all cursor-pointer"
             >
               <SvgClose className="w-5 h-5" />
             </button>
@@ -956,7 +1165,7 @@ export const UserProfileModal: React.FC<{
                   type="button"
                   onClick={() => setConfirmReport(true)}
                   aria-label="إبلاغ عن الحساب"
-                  className="w-[44px] h-[44px] rounded-full bg-black/45 backdrop-blur-md border border-white/10 hover:bg-black/65 grid place-items-center text-[#ccc] hover:text-[#FF8C90] active:scale-[0.94] transition-all cursor-pointer"
+                  className="w-[44px] h-[44px] rounded-full bg-black/50 backdrop-blur-md border border-white/15 hover:bg-black/70 shadow-[inset_0_1px_0_rgba(255,255,255,0.14),0_8px_20px_rgba(0,0,0,0.4)] grid place-items-center text-[#ccc] hover:text-[#FF8C90] active:scale-[0.94] transition-all cursor-pointer"
                 >
                   <SvgFlag className="w-4 h-4" />
                 </button>
@@ -964,7 +1173,7 @@ export const UserProfileModal: React.FC<{
                   type="button"
                   onClick={() => setConfirmBlock(true)}
                   aria-label="حظر المستخدم"
-                  className="w-[44px] h-[44px] rounded-full bg-black/45 backdrop-blur-md border border-white/10 hover:bg-black/65 grid place-items-center text-[#ccc] hover:text-[#F0516B] active:scale-[0.94] transition-all cursor-pointer"
+                  className="w-[44px] h-[44px] rounded-full bg-black/50 backdrop-blur-md border border-white/15 hover:bg-black/70 shadow-[inset_0_1px_0_rgba(255,255,255,0.14),0_8px_20px_rgba(0,0,0,0.4)] grid place-items-center text-[#ccc] hover:text-[#F0516B] active:scale-[0.94] transition-all cursor-pointer"
                 >
                   <SvgBan className="w-4 h-4" />
                 </button>
@@ -982,7 +1191,11 @@ export const UserProfileModal: React.FC<{
                 className="relative z-10 -mt-[48px] inline-block fff-stagger"
                 style={{ animationDelay: '30ms' }}
               >
-                <div className="rounded-full shadow-[0_12px_30px_rgba(0,0,0,0.6)] ring-[3px] ring-[#0e0d12]">
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute -inset-1.5 rounded-full bg-gradient-to-br from-[#62d0c3]/28 via-transparent to-[#F5B82E]/22 blur-md"
+                />
+                <div className="relative rounded-full shadow-[0_14px_34px_rgba(0,0,0,0.65)] ring-[3px] ring-[#0e0d12]">
                   <ProfileAvatarCircle
                     url={displayAvatar}
                     name={displayName}
@@ -993,7 +1206,7 @@ export const UserProfileModal: React.FC<{
                 {/* Green Online Dot */}
                 <span
                   title="متصل الآن"
-                  className="absolute bottom-1 left-1 w-[18px] h-[18px] rounded-full bg-[#22c55e] border-[3px] border-[#0e0d12] shadow-[0_0_8px_rgba(34,197,94,0.6)]"
+                  className="absolute z-10 bottom-1 left-1 w-[18px] h-[18px] rounded-full bg-[#22c55e] border-[3px] border-[#0e0d12] shadow-[0_0_10px_rgba(34,197,94,0.7)]"
                 />
               </div>
 
@@ -1001,20 +1214,13 @@ export const UserProfileModal: React.FC<{
               <div className="space-y-2 fff-stagger" style={{ animationDelay: '75ms' }}>
                 <div className="flex items-center gap-2.5 flex-wrap">
                   <h1 className="text-[26px] font-extrabold leading-tight flex items-center gap-2 flex-wrap">
-                    <span
-                      id="name"
-                      className="bg-[linear-gradient(90deg,#f5a04a,#ec4e8f,#9b6bf0)] bg-clip-text text-transparent"
-                    >
-                      {displayName}
+                    <span id="name" className="inline-flex items-center max-w-full">
+                      <VipUsername
+                        name={displayName}
+                        vipLevel={lvl}
+                        truncate={false}
+                      />
                     </span>
-                    {isVerified && (
-                      <i
-                        id="ok"
-                        className="not-italic text-[12px] font-bold bg-[#3f8cd8] text-white rounded-full w-[22px] h-[22px] grid place-items-center shrink-0 shadow-[0_2px_10px_rgba(63,140,216,0.45)]"
-                      >
-                        ✓
-                      </i>
-                    )}
                   </h1>
                   <PublicIdBadge
                     id="id"
@@ -1025,6 +1231,15 @@ export const UserProfileModal: React.FC<{
                     onClick={() => void handleCopyId()}
                   />
                 </div>
+
+                {/* Official Admin-Granted Staff Banner */}
+                {target?.staffBadgeId && target.staffBadgeId !== 'none' && (
+                  <StaffProfileBanner
+                    badgeId={target.staffBadgeId}
+                    customTitle={target.staffBadgeTitle}
+                    variant="banner"
+                  />
+                )}
               </div>
 
               {/* 3. Frosted-Glass Horizontal Scrollable Chips */}
@@ -1036,7 +1251,7 @@ export const UserProfileModal: React.FC<{
                 {effectiveChips.map((chip, idx) => (
                   <span
                     key={`${chip}_${idx}`}
-                    className="h-[28px] px-3 rounded-full bg-white/[0.06] backdrop-blur-md border border-white/[0.1] text-[11px] font-semibold text-[#e6e6ec] inline-flex items-center whitespace-nowrap shrink-0"
+                    className="h-[28px] px-3 rounded-full bg-white/[0.06] backdrop-blur-md border border-white/[0.11] shadow-[inset_0_1px_0_rgba(255,255,255,0.1)] text-[11px] font-semibold text-[#ececf2] inline-flex items-center whitespace-nowrap shrink-0"
                   >
                     {chip}
                   </span>
@@ -1055,9 +1270,13 @@ export const UserProfileModal: React.FC<{
               {/* 4. Single 20px Stats Card with 3 Divided Columns & Count-Up */}
               <div
                 id="stats"
-                className="bg-[#1c1b21] border border-white/[0.07] rounded-[20px] grid grid-cols-3 divide-x divide-x-reverse divide-white/[0.08] py-3.5 px-2 fff-stagger"
+                className="relative overflow-hidden lux-surface-elevated rounded-[20px] grid grid-cols-3 divide-x divide-x-reverse divide-white/[0.08] py-3.5 px-2 fff-stagger"
                 style={{ animationDelay: '185ms' }}
               >
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute top-0 left-8 right-8 h-px bg-gradient-to-r from-transparent via-[#62d0c3]/40 to-transparent"
+                />
                 <div className="text-center px-2">
                   <b className="block text-[20px] font-extrabold text-white tabular-nums leading-snug">
                     {formatNum(animFollowers)}
@@ -1089,7 +1308,7 @@ export const UserProfileModal: React.FC<{
                       type="button"
                       id="edit"
                       onClick={openEditDialog}
-                      className="flex-1 h-[48px] rounded-[24px] bg-[linear-gradient(135deg,#7de2d6,#4ebfb2)] text-[#06211e] font-bold text-[14px] inline-flex items-center justify-center gap-2 shadow-[0_8px_22px_rgba(98,208,195,0.28)] active:scale-[0.97] transition-transform cursor-pointer"
+                      className="flex-1 h-[48px] rounded-[24px] bg-[linear-gradient(135deg,#86eae0,#4ebfb2)] text-[#06211e] font-bold text-[14px] inline-flex items-center justify-center gap-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.45),0_10px_24px_rgba(98,208,195,0.3)] active:scale-[0.97] transition-all cursor-pointer"
                     >
                       <SvgEdit className="w-4 h-4" />
                       <span>تعديل</span>
@@ -1100,7 +1319,7 @@ export const UserProfileModal: React.FC<{
                         setTab('moments');
                         setMomentDlgOpen(true);
                       }}
-                      className="flex-1 h-[48px] rounded-[24px] border border-[#62d0c3]/65 bg-[#62d0c3]/[0.08] hover:bg-[#62d0c3]/[0.14] text-[#62d0c3] font-bold text-[14px] inline-flex items-center justify-center gap-2 active:scale-[0.97] transition-all cursor-pointer"
+                      className="flex-1 h-[48px] rounded-[24px] border border-[#62d0c3]/65 bg-[#62d0c3]/[0.09] hover:bg-[#62d0c3]/[0.15] text-[#62d0c3] font-bold text-[14px] inline-flex items-center justify-center gap-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] active:scale-[0.97] transition-all cursor-pointer"
                     >
                       <SvgPlus className="w-4 h-4" />
                       <span>نشر لحظة</span>
@@ -1115,8 +1334,8 @@ export const UserProfileModal: React.FC<{
                       onClick={() => void handleToggleFollow()}
                       className={`flex-1 h-[48px] rounded-[24px] font-bold text-[14px] inline-flex items-center justify-center gap-1.5 active:scale-[0.97] transition-all cursor-pointer ${
                         shownFollowed
-                          ? 'bg-[#1c1b21] border border-[#62d0c3]/45 text-[#62d0c3]'
-                          : 'bg-[linear-gradient(135deg,#7de2d6,#4ebfb2)] text-[#06211e] shadow-[0_8px_22px_rgba(98,208,195,0.28)]'
+                          ? 'lux-surface border-[#62d0c3]/45 text-[#62d0c3]'
+                          : 'bg-[linear-gradient(135deg,#86eae0,#4ebfb2)] text-[#06211e] shadow-[inset_0_1px_0_rgba(255,255,255,0.45),0_10px_24px_rgba(98,208,195,0.3)]'
                       }`}
                     >
                       {shownFollowed ? <SvgCheck className="w-4 h-4" /> : <SvgPlus className="w-4 h-4" />}
@@ -1125,8 +1344,9 @@ export const UserProfileModal: React.FC<{
                     <button
                       type="button"
                       id="msg"
+                      disabled={msgBusy}
                       onClick={() => void handleOpenDirectMessage()}
-                      className="flex-1 h-[48px] rounded-[24px] border border-[#62d0c3]/60 bg-[#62d0c3]/[0.07] hover:bg-[#62d0c3]/[0.13] text-[#62d0c3] font-bold text-[14px] inline-flex items-center justify-center gap-2 active:scale-[0.97] transition-all cursor-pointer"
+                      className="flex-1 h-[48px] rounded-[24px] border border-[#62d0c3]/60 bg-[#62d0c3]/[0.08] hover:bg-[#62d0c3]/[0.14] text-[#62d0c3] font-bold text-[14px] inline-flex items-center justify-center gap-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] active:scale-[0.97] transition-all cursor-pointer disabled:opacity-60"
                     >
                       <SvgMessage className="w-4 h-4" />
                       <span>رسالة</span>
@@ -1134,7 +1354,7 @@ export const UserProfileModal: React.FC<{
                     <button
                       type="button"
                       onClick={() => setGiftPicker((v) => !v)}
-                      className="h-[48px] px-4 rounded-[24px] border border-[#F5B82E]/50 bg-[#F5B82E]/[0.08] hover:bg-[#F5B82E]/[0.14] text-[#F6E3A1] font-bold text-[14px] inline-flex items-center justify-center gap-1.5 active:scale-[0.97] transition-all cursor-pointer"
+                      className="h-[48px] px-4 rounded-[24px] border border-[#F5B82E]/50 bg-[#F5B82E]/[0.09] hover:bg-[#F5B82E]/[0.15] text-[#F6E3A1] font-bold text-[14px] inline-flex items-center justify-center gap-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.1)] active:scale-[0.97] transition-all cursor-pointer"
                     >
                       <SvgGift className="w-4 h-4" />
                       <span>إهداء</span>
@@ -1150,18 +1370,27 @@ export const UserProfileModal: React.FC<{
                     {friendStatus === 'none' ? (
                       <button
                         type="button"
+                        disabled={friendBusy}
                         onClick={async () => {
-                          await sendFriendRequest(me, target);
-                          setFriendStatus('pending');
-                          showToast('تم إرسال طلب الصداقة', 'success');
+                          if (friendBusy) return;
+                          setFriendBusy(true);
+                          try {
+                            await sendFriendRequest(me, target);
+                            setFriendStatus('pending');
+                            showToast('تم إرسال طلب الصداقة', 'success');
+                          } catch {
+                            showToast('تعذر إرسال طلب الصداقة.', 'error');
+                          } finally {
+                            setFriendBusy(false);
+                          }
                         }}
-                        className="flex-1 min-h-[44px] px-3 rounded-[16px] bg-[#1c1b21] border border-white/[0.06] text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer hover:bg-white/[0.07] active:scale-[0.97] transition-all"
+                        className="flex-1 min-h-[44px] px-3 rounded-[16px] lux-surface hover:border-white/[0.15] text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.97] transition-all disabled:opacity-60"
                       >
                         <SvgUserPlus className="w-3.5 h-3.5 text-[#62d0c3]" />
                         <span>إضافة صديق</span>
                       </button>
                     ) : (
-                      <div className="flex-1 min-h-[44px] px-3 rounded-[16px] bg-[#1c1b21] border border-white/[0.06] text-xs font-semibold text-[#62d0c3] inline-flex items-center justify-center gap-1.5">
+                      <div className="flex-1 min-h-[44px] px-3 rounded-[16px] lux-surface text-xs font-semibold text-[#62d0c3] inline-flex items-center justify-center gap-1.5">
                         <SvgCheck className="w-3.5 h-3.5" />
                         <span>{friendStatus === 'accepted' ? 'صديق' : 'طلب صداقة معلق'}</span>
                       </div>
@@ -1171,7 +1400,7 @@ export const UserProfileModal: React.FC<{
                       <button
                         type="button"
                         onClick={() => setDetailRel(sharedRel)}
-                        className="flex-1 min-h-[44px] px-3 rounded-[16px] bg-[#1c1b21] border border-[#EC4899]/35 text-xs font-semibold text-[#F9A8D4] inline-flex items-center justify-center gap-1.5 cursor-pointer hover:bg-white/[0.07] active:scale-[0.97] transition-all"
+                        className="flex-1 min-h-[44px] px-3 rounded-[16px] lux-surface border-[#EC4899]/40 hover:border-[#EC4899]/65 text-xs font-semibold text-[#F9A8D4] inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.97] transition-all"
                       >
                         <SvgHeart className="w-3.5 h-3.5" />
                         <span>
@@ -1183,18 +1412,27 @@ export const UserProfileModal: React.FC<{
                     ) : sharedRel?.status === 'pending' && sharedRel.addresseeId === me.id ? (
                       <button
                         type="button"
+                        disabled={acceptRelBusy}
                         onClick={async () => {
-                          await acceptRelationRequest(sharedRel, me);
-                          await reloadRelationState(target.id);
-                          showToast('تمت الموافقة على العلاقة!', 'success');
+                          if (acceptRelBusy) return;
+                          setAcceptRelBusy(true);
+                          try {
+                            await acceptRelationRequest(sharedRel, me);
+                            await reloadRelationState(target.id);
+                            showToast('تمت الموافقة على العلاقة!', 'success');
+                          } catch {
+                            showToast('تعذر قبول طلب العلاقة.', 'error');
+                          } finally {
+                            setAcceptRelBusy(false);
+                          }
                         }}
-                        className="flex-1 min-h-[44px] px-3 rounded-[16px] bg-[#62d0c3] text-[#06211e] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.97] transition-all"
+                        className="flex-1 min-h-[44px] px-3 rounded-[16px] bg-[linear-gradient(135deg,#86eae0,#4ebfb2)] text-[#06211e] text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.4)] cursor-pointer active:scale-[0.97] transition-all disabled:opacity-60"
                       >
                         <SvgHeart className="w-3.5 h-3.5" />
                         <span>قبول طلب العلاقة</span>
                       </button>
                     ) : sharedRel?.status === 'pending' ? (
-                      <div className="flex-1 min-h-[44px] px-3 rounded-[16px] bg-[#1c1b21] border border-white/[0.06] text-xs font-semibold text-[#F6E3A1] inline-flex items-center justify-center gap-1.5">
+                      <div className="flex-1 min-h-[44px] px-3 rounded-[16px] lux-surface text-xs font-semibold text-[#F6E3A1] inline-flex items-center justify-center gap-1.5">
                         <SvgHeart className="w-3.5 h-3.5" />
                         <span>طلب علاقة قيد الانتظار</span>
                       </div>
@@ -1202,7 +1440,7 @@ export const UserProfileModal: React.FC<{
                       <button
                         type="button"
                         onClick={() => setCreateRelOpen(true)}
-                        className="flex-1 min-h-[44px] px-3 rounded-[16px] bg-[#1c1b21] border border-white/[0.06] text-xs font-semibold text-[#F9A8D4] inline-flex items-center justify-center gap-1.5 cursor-pointer hover:bg-white/[0.07] active:scale-[0.97] transition-all"
+                        className="flex-1 min-h-[44px] px-3 rounded-[16px] lux-surface hover:border-white/[0.15] text-xs font-semibold text-[#F9A8D4] inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.97] transition-all"
                       >
                         <SvgHeart className="w-3.5 h-3.5" />
                         <span>طلب علاقة وتذكار</span>
@@ -1211,7 +1449,7 @@ export const UserProfileModal: React.FC<{
                   </div>
 
                   {giftPicker && (
-                    <div className="bg-[#1c1b21] border border-white/[0.08] rounded-[20px] p-4 space-y-3 fff-tab-enter">
+                    <div className="lux-surface-elevated rounded-[20px] p-4 space-y-3 fff-tab-enter">
                       <div className="flex items-center justify-between text-xs">
                         <span className="font-bold text-[#F6E3A1]">اختر هدية للإرسال</span>
                         <span className="text-[#8e8c96] tabular-nums">
@@ -1323,14 +1561,14 @@ export const UserProfileModal: React.FC<{
                     )}
 
                     {userMoments.length === 0 ? (
-                      <div className="bg-[#1c1b21] border border-white/[0.06] rounded-[20px] text-center text-[#8e8c96] py-12 text-sm">
+                      <div className="lux-surface rounded-[20px] text-center text-[#8e8c96] py-12 text-sm">
                         لا توجد لحظات بعد
                       </div>
                     ) : (
                       userMoments.map((m) => (
                         <div
                           key={m.id}
-                          className="relative bg-[#1c1b21] border border-white/[0.06] rounded-[20px] p-4 text-[14px] break-words"
+                          className="relative lux-surface hover:border-white/[0.12] transition-colors rounded-[20px] p-4 text-[14px] break-words"
                         >
                           {canModerateMoments && (
                             <button
@@ -1367,7 +1605,7 @@ export const UserProfileModal: React.FC<{
                 ) : (
                   <div className="space-y-4">
                     {/* Card 1: العلاقات */}
-                    <section className="bg-[#1c1b21] border border-white/[0.06] rounded-[20px] p-4 space-y-3">
+                    <section className="lux-surface rounded-[20px] p-4 space-y-3">
                       <div className="flex items-center justify-between gap-2">
                         <h2 className="text-[16px] font-bold text-white flex items-center gap-2">
                           <span>العلاقات</span>
@@ -1385,21 +1623,35 @@ export const UserProfileModal: React.FC<{
                         </button>
                       </div>
 
-                      {shownRelations.length === 0 ? (
+                      {relsLoading && !bridgeOverride?.relations ? (
+                        <p className="text-xs text-[#8e8c96] py-3">جاري تحميل العلاقات...</p>
+                      ) : relsError && !bridgeOverride?.relations ? (
+                        <div className="flex items-center justify-between gap-2 py-3">
+                          <p className="text-xs text-[#FF8C90]">تعذر تحميل العلاقات.</p>
+                          <button
+                            type="button"
+                            onClick={() => void reloadRelationState(target.id)}
+                            className="text-xs font-semibold text-[#62d0c3] hover:opacity-80 cursor-pointer"
+                          >
+                            إعادة المحاولة
+                          </button>
+                        </div>
+                      ) : shownRelations.length === 0 ? (
                         <p className="text-xs text-[#8e8c96] py-3">
                           لا توجد علاقات عامة معروضة حالياً.
                         </p>
                       ) : (
                         <div className="flex gap-3 overflow-x-auto no-scrollbar pb-1">
                           {shownRelations.map((r) => (
-                            <button
+                            <div
                               key={r.id}
-                              type="button"
-                              onClick={() => {
-                                if (r.rel && (r.rel.requesterId === me.id || r.rel.addresseeId === me.id)) {
-                                  setDetailRel(r.rel);
-                                } else if (r.partnerId && onOpenOtherProfile) {
-                                  onOpenOtherProfile(r.partnerId);
+                              role="button"
+                              tabIndex={0}
+                              onClick={() => handleOpenProfile(r.partnerId)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  handleOpenProfile(r.partnerId);
                                 }
                               }}
                               className="flex-none w-[78px] min-h-[44px] flex flex-col items-center gap-1.5 text-[12px] text-center cursor-pointer active:scale-[0.97] transition-transform"
@@ -1413,12 +1665,21 @@ export const UserProfileModal: React.FC<{
                                   sizePx={64}
                                   className="border border-white/20"
                                 />
-                                <span
-                                  aria-hidden="true"
-                                  className="absolute -bottom-0.5 -left-0.5 w-[22px] h-[22px] rounded-full bg-[#0e0d12] border border-white/15 grid place-items-center text-[11px] shadow-md"
+                                <button
+                                  type="button"
+                                  aria-label={`تفاصيل العلاقة مع ${r.partnerName}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (r.rel) {
+                                      setDetailRel(r.rel);
+                                    } else {
+                                      showToast('تفاصيل هذه العلاقة غير متاحة.', 'error');
+                                    }
+                                  }}
+                                  className="absolute -bottom-0.5 -left-0.5 w-[22px] h-[22px] rounded-full bg-[#0e0d12] border border-white/15 grid place-items-center text-[11px] shadow-md cursor-pointer"
                                 >
                                   {r.badgeIcon}
-                                </span>
+                                </button>
                               </div>
                               <span className="truncate w-full font-semibold text-white">
                                 {r.partnerName}
@@ -1426,14 +1687,14 @@ export const UserProfileModal: React.FC<{
                               <span className="px-2 py-0.5 rounded-full bg-[#62d0c3]/15 border border-[#62d0c3]/35 text-[#62d0c3] text-[10px] font-bold tabular-nums leading-none">
                                 L{r.level}
                               </span>
-                            </button>
+                            </div>
                           ))}
                         </div>
                       )}
                     </section>
 
                     {/* Card 2: أبرز الداعمين */}
-                    <section className="bg-[#1c1b21] border border-white/[0.06] rounded-[20px] p-4 space-y-3">
+                    <section className="lux-surface rounded-[20px] p-4 space-y-3">
                       <div className="flex items-center justify-between gap-2">
                         <h2 className="text-[16px] font-bold text-white flex items-center gap-2">
                           <span>أبرز الداعمين</span>
@@ -1451,7 +1712,20 @@ export const UserProfileModal: React.FC<{
                         </button>
                       </div>
 
-                      {shownSupporters.length === 0 ? (
+                      {supportersLoading && !bridgeOverride?.supporters ? (
+                        <p className="text-xs text-[#8e8c96] py-3">جاري تحميل الداعمين...</p>
+                      ) : supportersError && !bridgeOverride?.supporters ? (
+                        <div className="flex items-center justify-between gap-2 py-3">
+                          <p className="text-xs text-[#FF8C90]">تعذر تحميل قائمة الداعمين.</p>
+                          <button
+                            type="button"
+                            onClick={() => void loadSupporters(target.id)}
+                            className="text-xs font-semibold text-[#62d0c3] hover:opacity-80 cursor-pointer"
+                          >
+                            إعادة المحاولة
+                          </button>
+                        </div>
+                      ) : shownSupporters.length === 0 ? (
                         <p className="text-xs text-[#8e8c96] py-3">
                           لا يوجد سجل هدايا بعد.
                         </p>
@@ -1463,11 +1737,7 @@ export const UserProfileModal: React.FC<{
                               <button
                                 key={s.id}
                                 type="button"
-                                onClick={() => {
-                                  if (s.senderId && onOpenOtherProfile) {
-                                    onOpenOtherProfile(s.senderId);
-                                  }
-                                }}
+                                onClick={() => handleOpenProfile(s.senderId)}
                                 className="flex-none w-[82px] min-h-[44px] flex flex-col items-center gap-1.5 text-[12px] text-center cursor-pointer active:scale-[0.97] transition-transform"
                               >
                                 <div className="relative">
@@ -1503,7 +1773,7 @@ export const UserProfileModal: React.FC<{
                     </section>
 
                     {/* Card 3: الغرف الصوتية */}
-                    <section className="bg-[#1c1b21] border border-white/[0.06] rounded-[20px] p-4 space-y-3">
+                    <section className="lux-surface rounded-[20px] p-4 space-y-3">
                       <div className="flex items-center justify-between gap-2">
                         <h2 className="text-[16px] font-bold text-white flex items-center gap-2">
                           <span>الغرف الصوتية</span>
@@ -1521,7 +1791,20 @@ export const UserProfileModal: React.FC<{
                         </button>
                       </div>
 
-                      {shownRooms.length === 0 ? (
+                      {roomsLoading && !bridgeOverride?.rooms ? (
+                        <p className="text-xs text-[#8e8c96] py-3">جاري تحميل الغرف...</p>
+                      ) : roomsError && !bridgeOverride?.rooms ? (
+                        <div className="flex items-center justify-between gap-2 py-3">
+                          <p className="text-xs text-[#FF8C90]">تعذر تحميل الغرف الصوتية.</p>
+                          <button
+                            type="button"
+                            onClick={() => void loadUserRooms(target.id)}
+                            className="text-xs font-semibold text-[#62d0c3] hover:opacity-80 cursor-pointer"
+                          >
+                            إعادة المحاولة
+                          </button>
+                        </div>
+                      ) : shownRooms.length === 0 ? (
                         <p className="text-xs text-[#8e8c96] py-3">
                           لا توجد غرف نشطة حالياً.
                         </p>
@@ -1531,14 +1814,9 @@ export const UserProfileModal: React.FC<{
                             <button
                               key={rm.id}
                               type="button"
-                              onClick={() => {
-                                emitProfileEvent('openRoom', { roomId: rm.id, title: rm.title });
-                                if (rm.room && onEnterRoom) {
-                                  onClose();
-                                  onEnterRoom(rm.room);
-                                }
-                              }}
-                              className="flex-none w-[80px] min-h-[44px] flex flex-col items-center gap-1.5 text-[12px] text-center cursor-pointer active:scale-[0.97] transition-transform"
+                              disabled={enteringRoomId !== null}
+                              onClick={() => void handleEnterRoomSafe(rm)}
+                              className="flex-none w-[80px] min-h-[44px] flex flex-col items-center gap-1.5 text-[12px] text-center cursor-pointer active:scale-[0.97] transition-transform disabled:opacity-60"
                             >
                               <ProfileAvatarCircle
                                 url={rm.coverUrl}
@@ -1572,7 +1850,11 @@ export const UserProfileModal: React.FC<{
           aria-label="عرض الكل"
           className="font-room fixed inset-0 z-[60] bg-black/75 backdrop-blur-sm grid place-items-end sm:place-items-center p-0 sm:p-4"
         >
-          <div className="bg-[#1c1b21] border border-white/10 text-white rounded-t-[24px] sm:rounded-[24px] w-full max-w-[480px] max-h-[80vh] flex flex-col overflow-hidden">
+          <div className="relative overflow-hidden bg-[linear-gradient(180deg,#1f1e26_0%,#15141a_100%)] border border-white/[0.12] text-white rounded-t-[24px] sm:rounded-[24px] w-full max-w-[480px] max-h-[80vh] flex flex-col shadow-[0_24px_60px_rgba(0,0,0,0.65)]">
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute top-0 left-8 right-8 h-px bg-gradient-to-r from-transparent via-white/25 to-transparent"
+            />
             <div className="px-4 py-3 border-b border-white/[0.08] flex items-center justify-between">
               <h3 className="text-base font-bold">
                 {viewAllSection === 'relations'
@@ -1592,19 +1874,34 @@ export const UserProfileModal: React.FC<{
             </div>
             <div className="p-4 overflow-y-auto space-y-2 pb-[calc(20px+env(safe-area-inset-bottom))]">
               {viewAllSection === 'relations' &&
-                (shownRelations.length === 0 ? (
+                (relsLoading && !bridgeOverride?.relations ? (
+                  <p className="text-center text-xs text-[#8e8c96] py-8">جاري تحميل العلاقات...</p>
+                ) : relsError && !bridgeOverride?.relations ? (
+                  <div className="text-center py-8 space-y-2">
+                    <p className="text-xs text-[#FF8C90]">تعذر تحميل العلاقات.</p>
+                    {target && (
+                      <button
+                        type="button"
+                        onClick={() => void reloadRelationState(target.id)}
+                        className="text-xs font-semibold text-[#62d0c3] hover:opacity-80 cursor-pointer"
+                      >
+                        إعادة المحاولة
+                      </button>
+                    )}
+                  </div>
+                ) : shownRelations.length === 0 ? (
                   <p className="text-center text-xs text-[#8e8c96] py-8">لا توجد علاقات حالياً.</p>
                 ) : (
                   shownRelations.map((r) => (
-                    <button
+                    <div
                       key={r.id}
-                      type="button"
-                      onClick={() => {
-                        setViewAllSection(null);
-                        if (r.rel && (r.rel.requesterId === me.id || r.rel.addresseeId === me.id)) {
-                          setDetailRel(r.rel);
-                        } else if (r.partnerId && onOpenOtherProfile) {
-                          onOpenOtherProfile(r.partnerId);
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => handleOpenProfile(r.partnerId, true)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          handleOpenProfile(r.partnerId, true);
                         }
                       }}
                       className="w-full min-h-[56px] rounded-[16px] bg-[#0e0d12] border border-white/[0.06] px-3 py-2 flex items-center justify-between gap-3 cursor-pointer"
@@ -1617,33 +1914,56 @@ export const UserProfileModal: React.FC<{
                             hue={hueForSeed(r.partnerName)}
                             sizePx={46}
                           />
-                          <span className="absolute -bottom-0.5 -left-0.5 w-5 h-5 rounded-full bg-[#1c1b21] grid place-items-center text-[10px]">
+                          <button
+                            type="button"
+                            aria-label={`تفاصيل العلاقة مع ${r.partnerName}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setViewAllSection(null);
+                              if (r.rel) {
+                                setDetailRel(r.rel);
+                              } else {
+                                showToast('تفاصيل هذه العلاقة غير متاحة.', 'error');
+                              }
+                            }}
+                            className="absolute -bottom-0.5 -left-0.5 w-5 h-5 rounded-full bg-[#1c1b21] grid place-items-center text-[10px] cursor-pointer"
+                          >
                             {r.badgeIcon}
-                          </span>
+                          </button>
                         </div>
                         <span className="font-semibold text-sm truncate">{r.partnerName}</span>
                       </div>
                       <span className="px-2.5 py-1 rounded-full bg-[#62d0c3]/15 text-[#62d0c3] text-xs font-bold tabular-nums">
                         L{r.level}
                       </span>
-                    </button>
+                    </div>
                   ))
                 ))}
 
               {viewAllSection === 'supporters' &&
-                (shownSupporters.length === 0 ? (
+                (supportersLoading && !bridgeOverride?.supporters ? (
+                  <p className="text-center text-xs text-[#8e8c96] py-8">جاري تحميل الداعمين...</p>
+                ) : supportersError && !bridgeOverride?.supporters ? (
+                  <div className="text-center py-8 space-y-2">
+                    <p className="text-xs text-[#FF8C90]">تعذر تحميل قائمة الداعمين.</p>
+                    {target && (
+                      <button
+                        type="button"
+                        onClick={() => void loadSupporters(target.id)}
+                        className="text-xs font-semibold text-[#62d0c3] hover:opacity-80 cursor-pointer"
+                      >
+                        إعادة المحاولة
+                      </button>
+                    )}
+                  </div>
+                ) : shownSupporters.length === 0 ? (
                   <p className="text-center text-xs text-[#8e8c96] py-8">لا يوجد داعمون حالياً.</p>
                 ) : (
                   shownSupporters.map((s, idx) => (
                     <button
                       key={s.id}
                       type="button"
-                      onClick={() => {
-                        setViewAllSection(null);
-                        if (s.senderId && onOpenOtherProfile) {
-                          onOpenOtherProfile(s.senderId);
-                        }
-                      }}
+                      onClick={() => handleOpenProfile(s.senderId, true)}
                       className="w-full min-h-[56px] rounded-[16px] bg-[#0e0d12] border border-white/[0.06] px-3 py-2 flex items-center justify-between gap-3 cursor-pointer"
                     >
                       <div className="flex items-center gap-3 min-w-0">
@@ -1651,9 +1971,16 @@ export const UserProfileModal: React.FC<{
                           {idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `#${idx + 1}`}
                         </span>
                         <ProfileAvatarCircle name={s.name} hue={hueForSeed(s.name)} sizePx={42} />
-                        <span className="font-semibold text-sm truncate">{s.name}</span>
+                        <div className="min-w-0 text-right">
+                          <span className="block font-semibold text-sm truncate">{s.name}</span>
+                          {s.updatedAtLabel && (
+                            <span className="block text-[10px] text-[#8e8c96] truncate">
+                              {s.updatedAtLabel}
+                            </span>
+                          )}
+                        </div>
                       </div>
-                      <span className="text-xs font-bold text-[#62d0c3] tabular-nums">
+                      <span className="text-xs font-bold text-[#62d0c3] tabular-nums shrink-0">
                         🎁 {s.amount}
                       </span>
                     </button>
@@ -1661,22 +1988,31 @@ export const UserProfileModal: React.FC<{
                 ))}
 
               {viewAllSection === 'rooms' &&
-                (shownRooms.length === 0 ? (
+                (roomsLoading && !bridgeOverride?.rooms ? (
+                  <p className="text-center text-xs text-[#8e8c96] py-8">جاري تحميل الغرف...</p>
+                ) : roomsError && !bridgeOverride?.rooms ? (
+                  <div className="text-center py-8 space-y-2">
+                    <p className="text-xs text-[#FF8C90]">تعذر تحميل الغرف الصوتية.</p>
+                    {target && (
+                      <button
+                        type="button"
+                        onClick={() => void loadUserRooms(target.id)}
+                        className="text-xs font-semibold text-[#62d0c3] hover:opacity-80 cursor-pointer"
+                      >
+                        إعادة المحاولة
+                      </button>
+                    )}
+                  </div>
+                ) : shownRooms.length === 0 ? (
                   <p className="text-center text-xs text-[#8e8c96] py-8">لا توجد غرف حالياً.</p>
                 ) : (
                   shownRooms.map((rm) => (
                     <button
                       key={rm.id}
                       type="button"
-                      onClick={() => {
-                        setViewAllSection(null);
-                        emitProfileEvent('openRoom', { roomId: rm.id, title: rm.title });
-                        if (rm.room && onEnterRoom) {
-                          onClose();
-                          onEnterRoom(rm.room);
-                        }
-                      }}
-                      className="w-full min-h-[56px] rounded-[16px] bg-[#0e0d12] border border-white/[0.06] px-3 py-2 flex items-center justify-between gap-3 cursor-pointer"
+                      disabled={enteringRoomId !== null}
+                      onClick={() => void handleEnterRoomSafe(rm, true)}
+                      className="w-full min-h-[56px] rounded-[16px] bg-[#0e0d12] border border-white/[0.06] px-3 py-2 flex items-center justify-between gap-3 cursor-pointer disabled:opacity-60"
                     >
                       <div className="flex items-center gap-3 min-w-0">
                         <ProfileAvatarCircle
@@ -1688,7 +2024,9 @@ export const UserProfileModal: React.FC<{
                         />
                         <span className="font-semibold text-sm truncate">{rm.title}</span>
                       </div>
-                      <span className="text-xs text-[#62d0c3] font-semibold">دخول</span>
+                      <span className="text-xs text-[#62d0c3] font-semibold">
+                        {enteringRoomId === rm.id ? '...' : 'دخول'}
+                      </span>
                     </button>
                   ))
                 ))}
@@ -1938,7 +2276,19 @@ export const UserProfileModal: React.FC<{
           if (target) void reloadRelationState(target.id);
         }}
         me={me}
-        partnerProfile={target}
+        partnerProfile={
+          target &&
+          detailRel &&
+          target.id !== me.id &&
+          Array.isArray(detailRel.users) &&
+          detailRel.users.includes(target.id)
+            ? target
+            : null
+        }
+        onOpenUserProfile={
+          onOpenOtherProfile ? (uid) => handleOpenProfile(uid) : undefined
+        }
+        onOpenConversation={onOpenConversation}
       />
 
       <ConfirmDialogModal

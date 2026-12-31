@@ -27,6 +27,8 @@ export const VIP_LEVELS: VipLevel[] = [
   { level: 19, totalPoints: 322160500, keepPoints: 3600000, days: 365 },
   { level: 20, totalPoints: 482160500, keepPoints: 5000000, days: 365 },
   { level: 21, totalPoints: 682160500, keepPoints: 7500000, days: 365 },
+  { level: 22, totalPoints: 800000000, keepPoints: 10000000, days: 365 },
+  { level: 23, totalPoints: 950000000, keepPoints: 15000000, days: 365 },
 ];
 
 export function vipLevelFor(points: number): number {
@@ -63,18 +65,22 @@ export const VIP_BADGE_CATALOG: VipBadgeSpec[] = [
   { level: 14, group: 'metal', groupTitle: 'المجموعة النحاسية والذهبية', title: 'ذهبي فاخر', accent: '#FFD95E', colors: ['#FFD95E', '#A87414'] },
 
   { level: 15, group: 'crimson', groupTitle: 'المجموعة الحمراء والوردية', title: 'أحمر برتقالي', accent: '#FF7D3B', colors: ['#FF7D3B', '#BF2C0E'] },
-  { level: 16, group: 'crimson', groupTitle: 'المجموعة الحمراء والوردية', title: 'أحمر داكن مع الوردي', accent: '#FF5C93', colors: ['#FF5C93', '#8A0A32'] },
+  { level: 16, group: 'crimson', groupTitle: 'المجموعة الحمراء والوردية', title: 'برغندي ملكي', accent: '#A3163B', colors: ['#A3163B', '#4A0418'] },
   { level: 17, group: 'crimson', groupTitle: 'المجموعة الحمراء والوردية', title: 'فوشي ووردي', accent: '#FF6BD6', colors: ['#FF6BD6', '#B0147D'] },
 
   { level: 18, group: 'legendary', groupTitle: 'المستوى الملكي', title: 'الشارة الأسطورية', accent: '#FFE47A', colors: ['#FFE47A', '#57178F'] },
   { level: 19, group: 'legendary', groupTitle: 'المستوى الملكي', title: 'التاج الماسي السماوي', accent: '#67E8F9', colors: ['#67E8F9', '#0E3B6E'] },
   { level: 20, group: 'legendary', groupTitle: 'المستوى الملكي', title: 'التاج الإمبراطوري الأعلى', accent: '#FFE885', colors: ['#FFE885', '#9F1239'] },
   { level: 21, group: 'legendary', groupTitle: 'المستوى الملكي', title: 'التاج الوردي الإمبراطوري', accent: '#FF75C3', colors: ['#FF75C3', '#9D174D'] },
+  { level: 22, group: 'legendary', groupTitle: 'المستوى الملكي', title: 'العرش البلاتيني المظلم', accent: '#E2E8F0', colors: ['#E2E8F0', '#1E293B'] },
+  { level: 23, group: 'legendary', groupTitle: 'المستوى الملكي', title: 'التاج الأسود الملكي', accent: '#FFFFFF', colors: ['#FFFFFF', '#050507'] },
 ];
 
 export function vipColors(level: number): [string, string] {
   const match = VIP_BADGE_CATALOG.find((item) => item.level === level);
   if (match) return match.colors;
+  if (level >= 23) return ['#FFFFFF', '#050507'];
+  if (level >= 22) return ['#E2E8F0', '#1E293B'];
   if (level >= 21) return ['#FF75C3', '#9D174D'];
   if (level >= 20) return ['#FFE885', '#9F1239'];
   if (level >= 19) return ['#67E8F9', '#0E3B6E'];
@@ -92,7 +98,8 @@ export type VipNameEffectTier =
   | 'metallic'
   | 'shimmer'
   | 'glow_shimmer'
-  | 'legendary';
+  | 'legendary'
+  | 'obsidian';
 
 export interface VipNameVisualSpec {
   tier: VipNameEffectTier;
@@ -164,9 +171,9 @@ const VIP_NAME_GRADIENTS: Record<number, { base: string; highlight: string; glow
     glow: 'drop-shadow(0 0 5px rgba(255, 125, 59, 0.62)) drop-shadow(0 0 11px rgba(255, 78, 24, 0.34))',
   },
   16: {
-    base: 'linear-gradient(135deg, #A81040 0%, #FF5C93 35%, #FF8AB4 52%, #E33471 70%, #8F0B35 100%)',
-    highlight: 'rgba(255, 224, 236, 0.94)',
-    glow: 'drop-shadow(0 0 5px rgba(255, 92, 147, 0.64)) drop-shadow(0 0 12px rgba(212, 24, 84, 0.36))',
+    base: 'linear-gradient(128deg, #4A0418 0%, #9E193E 22%, #E5B974 44%, #C92A54 62%, #F6DCE3 74%, #6D0A26 100%)',
+    highlight: 'rgba(255, 240, 206, 0.98)',
+    glow: 'drop-shadow(0 0 7px rgba(184, 29, 70, 0.8)) drop-shadow(0 0 15px rgba(229, 185, 116, 0.36)) drop-shadow(0 1px 6px rgba(0, 0, 0, 0.78))',
   },
   17: {
     base: 'linear-gradient(135deg, #C41A8E 0%, #FF6BD6 35%, #FF9CE3 52%, #EB3FC0 70%, #AD147A 100%)',
@@ -193,6 +200,16 @@ const VIP_NAME_GRADIENTS: Record<number, { base: string; highlight: string; glow
     highlight: 'rgba(255, 240, 250, 0.99)',
     glow: 'drop-shadow(0 0 8px rgba(255, 117, 195, 0.88)) drop-shadow(0 0 18px rgba(236, 72, 153, 0.56))',
   },
+  22: {
+    base: 'linear-gradient(128deg, #FFFFFF 0%, #CBD5E1 28%, #F8FAFC 48%, #94A3B8 72%, #E2E8F0 100%)',
+    highlight: 'rgba(255, 255, 255, 0.99)',
+    glow: 'drop-shadow(0 0 8px rgba(226, 232, 240, 0.85)) drop-shadow(0 1px 6px rgba(15, 23, 42, 0.65))',
+  },
+  23: {
+    base: 'linear-gradient(128deg, #FFFFFF 0%, #E5E7EB 26%, #A1A1AA 46%, #FFFFFF 66%, #D4D4D8 84%, #FFFFFF 100%)',
+    highlight: 'rgba(255, 255, 255, 1)',
+    glow: 'drop-shadow(0 0 9px rgba(255, 255, 255, 0.92)) drop-shadow(0 1px 8px rgba(0, 0, 0, 0.9))',
+  },
 };
 
 export function vipNameVisualFor(level: number): VipNameVisualSpec {
@@ -204,7 +221,7 @@ export function vipNameVisualFor(level: number): VipNameVisualSpec {
       highlightColor: '',
     };
   }
-  const clamped = Math.min(21, Math.max(1, Math.floor(level)));
+  const clamped = Math.min(23, Math.max(1, Math.floor(level)));
   if (clamped <= 3) {
     return {
       tier: 'silver',
@@ -215,15 +232,17 @@ export function vipNameVisualFor(level: number): VipNameVisualSpec {
     };
   }
 
-  const preset = VIP_NAME_GRADIENTS[clamped] || VIP_NAME_GRADIENTS[21];
+  const preset = VIP_NAME_GRADIENTS[clamped] || VIP_NAME_GRADIENTS[23];
   const tier: VipNameEffectTier =
-    clamped >= 18
-      ? 'legendary'
-      : clamped >= 15
-        ? 'glow_shimmer'
-        : clamped >= 11
-          ? 'shimmer'
-          : 'metallic';
+    clamped >= 23
+      ? 'obsidian'
+      : clamped >= 18
+        ? 'legendary'
+        : clamped >= 15
+          ? 'glow_shimmer'
+          : clamped >= 11
+            ? 'shimmer'
+            : 'metallic';
 
   return {
     tier,
@@ -243,7 +262,35 @@ export interface VipTierPerkDetail {
 }
 
 export function vipTierPerksFor(level: number): VipTierPerkDetail {
-  const lvl = Math.max(0, Math.min(21, Math.floor(level)));
+  const lvl = Math.max(0, Math.min(23, Math.floor(level)));
+  if (lvl >= 23) {
+    return {
+      rankTitle: 'التاج الأسود الملكي — أوبسيديان',
+      entryBanner: 'موكب الأوبسيديان الأسود والأبيض + تاج سباعي متوهج بالأبيض النقي',
+      chatBubbleUnlock: 'فقاعة دردشة سوداء فاخرة (أوبسيديان) بإطار أبيض مضيء',
+      highlightSeat: 'هالة الأوبسيديان الخماسية مع موجات وتوهج أبيض نقي',
+      perks: [
+        'الشارة السوداء الأسطورية VIP 23 بتاج سباعي وإطار أبيض نقي عالي الفخامة',
+        'موكب دخول ملكي بالأسود والأبيض يهيمن على أجواء الغرفة للجميع',
+        'فقاعة دردشة سوداء حصرية وموجات صوتية خماسية بتوهج أبيض ساطع',
+        'أعلى رتبة هيبة في التطبيق بصلاحية كاملة 365 يوماً وأقصى أولوية ظهور',
+      ],
+    };
+  }
+  if (lvl >= 22) {
+    return {
+      rankTitle: 'العرش البلاتيني المظلم',
+      entryBanner: 'موكب الفارس البلاتيني + تاج فضي مصقول بالأوبسيديان',
+      chatBubbleUnlock: 'فقاعة دردشة بلاتينية داكنة بإطار فضي متوهج',
+      highlightSeat: 'هالة موجات بلاتينية رباعية الحلقات',
+      perks: [
+        'الشارة البلاتينية الداكنة VIP 22 بتاج فضي مصقول وحواف كربونية',
+        'بنر دخول بلاتيني مهيب يلفت الأنظار فور دخول الغرفة',
+        'موجات صوتية بلاتينية وفقاعة دردشة داكنة حصرية',
+        'صلاحية كاملة لمدة 365 يوماً وأولوية قصوى في جميع القوائم',
+      ],
+    };
+  }
   if (lvl >= 21) {
     return {
       rankTitle: 'التاج الوردي الإمبراطوري',
@@ -384,9 +431,26 @@ export function vipTierPerksFor(level: number): VipTierPerkDetail {
 
 export function vipChatBubbleStyle(level: number): React.CSSProperties | undefined {
   if (level < 7) return undefined;
-  const clamped = Math.min(21, Math.floor(level));
+  const clamped = Math.min(23, Math.floor(level));
   const [c1, c2] = vipColors(clamped);
 
+  if (clamped >= 23) {
+    return {
+      background:
+        'linear-gradient(128deg, rgba(4, 4, 6, 0.97) 0%, rgba(24, 24, 28, 0.95) 52%, rgba(0, 0, 0, 0.99) 100%)',
+      border: '1px solid rgba(255, 255, 255, 0.72)',
+      boxShadow:
+        '0 4px 22px rgba(0, 0, 0, 0.85), 0 0 16px rgba(255, 255, 255, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.42), inset 0 -1px 0 rgba(255, 255, 255, 0.14)',
+    };
+  }
+  if (clamped >= 22) {
+    return {
+      background:
+        'linear-gradient(125deg, rgba(15, 23, 42, 0.94) 0%, rgba(51, 65, 85, 0.35) 52%, rgba(9, 11, 18, 0.95) 100%)',
+      border: '1px solid rgba(226, 232, 240, 0.5)',
+      boxShadow: '0 2px 18px rgba(148, 163, 184, 0.22), inset 0 1px 0 rgba(248, 250, 252, 0.25)',
+    };
+  }
   if (clamped >= 21) {
     return {
       background:
@@ -417,6 +481,15 @@ export function vipChatBubbleStyle(level: number): React.CSSProperties | undefin
         'linear-gradient(125deg, rgba(255, 224, 122, 0.16) 0%, rgba(155, 93, 229, 0.14) 55%, rgba(28, 28, 36, 0.88) 100%)',
       border: '1px solid rgba(255, 224, 122, 0.38)',
       boxShadow: '0 2px 14px rgba(255, 212, 74, 0.12), inset 0 1px 0 rgba(255, 244, 194, 0.14)',
+    };
+  }
+  if (clamped === 16) {
+    return {
+      background:
+        'linear-gradient(130deg, rgba(92, 7, 32, 0.92) 0%, rgba(163, 22, 59, 0.48) 46%, rgba(36, 4, 15, 0.95) 100%)',
+      border: '1px solid rgba(229, 185, 116, 0.56)',
+      boxShadow:
+        '0 3px 16px rgba(163, 22, 59, 0.32), 0 0 10px rgba(229, 185, 116, 0.14), inset 0 1px 0 rgba(255, 232, 190, 0.28)',
     };
   }
   if (clamped >= 15) {
@@ -528,6 +601,145 @@ export interface PublicIdSettings {
   updatedAt?: unknown;
 }
 
+export type StaffBadgeId =
+  | 'none'
+  | 'founder'
+  | 'director'
+  | 'admin_official'
+  | 'supervisor'
+  | 'support'
+  | 'events';
+
+export interface StaffBadgeSpec {
+  id: Exclude<StaffBadgeId, 'none'>;
+  title: string;
+  subtitle: string;
+  accentHex: string;
+  secondaryHex: string;
+  bgCss: string;
+  borderCss: string;
+  glowCss: string;
+  textHex: string;
+  icon: 'crown' | 'shield_crown' | 'shield_check' | 'star_shield' | 'headset' | 'sparkles';
+  sealLabel: string;
+  rankCode: string;
+  titleGradientCss: string;
+  titlePresets: string[];
+}
+
+export const STAFF_BADGE_CATALOG: StaffBadgeSpec[] = [
+  {
+    id: 'founder',
+    title: 'مؤسس التطبيق',
+    subtitle: 'شارة سيادية معتمدة من القيادة العليا',
+    accentHex: '#FFE293',
+    secondaryHex: '#C68214',
+    bgCss: 'linear-gradient(128deg, #161004 0%, #3E2707 42%, #593609 56%, #140D03 100%)',
+    borderCss: 'linear-gradient(120deg, #FFF8DC 0%, #F5B82E 28%, #FFE8A3 54%, #B45309 78%, #FFE082 100%)',
+    glowCss: '0 0 26px rgba(245, 184, 46, 0.44), 0 0 10px rgba(255, 232, 163, 0.22), 0 10px 28px rgba(0,0,0,0.65)',
+    textHex: '#FFF6CF',
+    icon: 'crown',
+    sealLabel: 'سيادي',
+    rankCode: 'SOVEREIGN',
+    titleGradientCss: 'linear-gradient(180deg, #FFFFFF 0%, #FFE8A3 48%, #E0A42A 100%)',
+    titlePresets: ['المؤسس العام', 'مالك التطبيق', 'القيادة العليا'],
+  },
+  {
+    id: 'director',
+    title: 'الإدارة العليا',
+    subtitle: 'بنر قيادي ملكي معتمد داخل التطبيق',
+    accentHex: '#E5B974',
+    secondaryHex: '#8C1538',
+    bgCss: 'linear-gradient(128deg, #1E030B 0%, #56081F 44%, #7A1030 58%, #180209 100%)',
+    borderCss: 'linear-gradient(120deg, #FFF2D0 0%, #E5B974 28%, #C92A54 56%, #5C0720 80%, #E5B974 100%)',
+    glowCss: '0 0 26px rgba(184, 29, 70, 0.48), 0 0 12px rgba(229, 185, 116, 0.22), 0 10px 28px rgba(0,0,0,0.68)',
+    textHex: '#FFF0DC',
+    icon: 'shield_crown',
+    sealLabel: 'قيادي',
+    rankCode: 'EXECUTIVE',
+    titleGradientCss: 'linear-gradient(180deg, #FFF8EC 0%, #F2D29B 50%, #D99B58 100%)',
+    titlePresets: ['رئيس الإدارة العليا', 'نائب المدير العام', 'المدير التنفيذي'],
+  },
+  {
+    id: 'admin_official',
+    title: 'إدارة رسمية',
+    subtitle: 'حساب إداري موثّق ومعتمد رسمياً',
+    accentHex: '#7CE8FF',
+    secondaryHex: '#0284C7',
+    bgCss: 'linear-gradient(128deg, #041524 0%, #0A3C5C 46%, #0D4F77 58%, #04121E 100%)',
+    borderCss: 'linear-gradient(120deg, #ECFEFF 0%, #38BDF8 32%, #A5F3FC 58%, #0369A1 84%, #67E8F9 100%)',
+    glowCss: '0 0 24px rgba(56, 189, 248, 0.42), 0 10px 26px rgba(0,0,0,0.62)',
+    textHex: '#E6F9FF',
+    icon: 'shield_check',
+    sealLabel: 'موثّق',
+    rankCode: 'OFFICIAL',
+    titleGradientCss: 'linear-gradient(180deg, #FFFFFF 0%, #B8F2FF 52%, #38BDF8 100%)',
+    titlePresets: ['مدير العمليات', 'رئيس القسم الإداري', 'إداري معتمد'],
+  },
+  {
+    id: 'supervisor',
+    title: 'مراقب عام',
+    subtitle: 'إشراف وتنظيم الغرف والمجتمع',
+    accentHex: '#7CF2BE',
+    secondaryHex: '#059669',
+    bgCss: 'linear-gradient(128deg, #031A13 0%, #0A4634 46%, #0D5942 58%, #03140F 100%)',
+    borderCss: 'linear-gradient(120deg, #ECFDF5 0%, #34D399 34%, #A7F3D0 60%, #047857 84%, #6EE7B7 100%)',
+    glowCss: '0 0 24px rgba(52, 211, 153, 0.4), 0 10px 26px rgba(0,0,0,0.62)',
+    textHex: '#E6FFF4',
+    icon: 'star_shield',
+    sealLabel: 'إشرافي',
+    rankCode: 'SUPERVISOR',
+    titleGradientCss: 'linear-gradient(180deg, #FFFFFF 0%, #A7F3D0 52%, #10B981 100%)',
+    titlePresets: ['رئيس الرقابة العامة', 'مراقب الغرف الصوتية', 'مشرف عام معتمد'],
+  },
+  {
+    id: 'support',
+    title: 'الدعم الفني',
+    subtitle: 'فريق مساعدة الأعضاء الرسمي',
+    accentHex: '#A5CCFF',
+    secondaryHex: '#2563EB',
+    bgCss: 'linear-gradient(128deg, #081229 0%, #173073 46%, #1D3E91 58%, #070F22 100%)',
+    borderCss: 'linear-gradient(120deg, #EFF6FF 0%, #60A5FA 34%, #BFDBFE 60%, #1D4ED8 84%, #93C5FD 100%)',
+    glowCss: '0 0 22px rgba(96, 165, 250, 0.4), 0 10px 26px rgba(0,0,0,0.62)',
+    textHex: '#EAF2FF',
+    icon: 'headset',
+    sealLabel: 'دعم رسمي',
+    rankCode: 'SUPPORT',
+    titleGradientCss: 'linear-gradient(180deg, #FFFFFF 0%, #BFDBFE 52%, #60A5FA 100%)',
+    titlePresets: ['قائد فريق الدعم', 'أخصائي خدمة الأعضاء', 'دعم فني مباشر'],
+  },
+  {
+    id: 'events',
+    title: 'إدارة الفعاليات',
+    subtitle: 'تنظيم المسابقات والبطولات الرسمية',
+    accentHex: '#E9D5FF',
+    secondaryHex: '#9333EA',
+    bgCss: 'linear-gradient(128deg, #160726 0%, #44166B 44%, #5B1D8C 58%, #120520 100%)',
+    borderCss: 'linear-gradient(120deg, #FAF5FF 0%, #C084FC 30%, #FDE68A 58%, #7E22CE 84%, #E9D5FF 100%)',
+    glowCss: '0 0 24px rgba(192, 132, 252, 0.44), 0 10px 26px rgba(0,0,0,0.64)',
+    textHex: '#F7EFFF',
+    icon: 'sparkles',
+    sealLabel: 'فعاليات',
+    rankCode: 'EVENTS',
+    titleGradientCss: 'linear-gradient(180deg, #FFFFFF 0%, #E9D5FF 48%, #FDE68A 100%)',
+    titlePresets: ['رئيس الفعاليات', 'منظم البطولات الرسمية', 'إدارة المسابقات'],
+  },
+];
+
+export function resolveStaffBadge(
+  badgeId?: string | null,
+  customTitle?: string | null
+): (StaffBadgeSpec & { displayTitle: string }) | null {
+  if (!badgeId || badgeId === 'none') return null;
+  const spec = STAFF_BADGE_CATALOG.find((item) => item.id === badgeId);
+  if (!spec) return null;
+  const trimmed = (customTitle || '').trim();
+  return {
+    ...spec,
+    displayTitle: trimmed.length > 0 ? trimmed.slice(0, 32) : spec.title,
+  };
+}
+
 export interface UserProfile {
   id: string;
   publicId: number;
@@ -539,6 +751,8 @@ export interface UserProfile {
   vipPoints: number;
   activeFrameId: string;
   activeEntryEffectId: string;
+  staffBadgeId?: StaffBadgeId;
+  staffBadgeTitle?: string;
   role: 'member' | 'moderator' | 'admin';
   isBanned: boolean;
   createdAt?: unknown;
@@ -646,6 +860,9 @@ export interface VoiceRoom {
   seatPermission?: RoomSeatPermission;
   chatPermission?: RoomChatPermission;
   modPermissions?: RoomModPermissions;
+  hostSeatReserved?: boolean;
+  vipSeatIndex?: number; // -1 or undefined when disabled; 0..15 when reserved
+  vipSeatMinLevel?: number; // 1..21
   announcement: string;
   ownerId: string;
   ownerName: string;
@@ -1031,12 +1248,27 @@ export interface GiftRecord {
   createdAt?: unknown;
 }
 
+export type NotificationType =
+  | 'system'
+  | 'gift'
+  | 'friend'
+  | 'vip'
+  | 'room'
+  | 'relation'
+  | 'warning'
+  | 'security'
+  | 'reply';
+
 export interface AppNotification {
   id: string;
   userId: string;
   title: string;
   body: string;
-  type: 'system' | 'gift' | 'friend' | 'vip' | 'room' | 'relation';
+  type: NotificationType;
+  severity?: 'info' | 'warning' | 'critical';
+  roomId?: string;
+  senderId?: string;
+  actionLabel?: string;
   isRead: boolean;
   createdAt?: unknown;
 }
@@ -1253,8 +1485,87 @@ export interface Club {
   accentHex: string;
   memberCount: number;
   totalScore: number;
+  weeklyScore?: number;
+  weekKey?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export function currentWarWeekKey(date = new Date()): string {
+  const utc = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+  const day = utc.getUTCDay() || 7;
+  utc.setUTCDate(utc.getUTCDate() + 4 - day);
+  const yearStart = new Date(Date.UTC(utc.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil(((utc.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+  return `${utc.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+}
+
+export function effectiveWeeklyScore(club: Club): number {
+  const curKey = currentWarWeekKey();
+  if (club.weekKey && club.weekKey === curKey) {
+    return Math.max(0, club.weeklyScore || 0);
+  }
+  return 0;
+}
+
+export function warWeekCountdownLabel(): string {
+  const now = new Date();
+  const day = now.getUTCDay() || 7; // 1=Mon..7=Sun
+  const daysLeft = Math.max(0, 7 - day);
+  const hoursLeft = Math.max(0, 23 - now.getUTCHours());
+  if (daysLeft === 0) return `ينتهي اليوم (${hoursLeft} ساعة)`;
+  if (daysLeft === 1) return `متبقي يوم و${hoursLeft} س`;
+  return `متبقي ${daysLeft} أيام`;
+}
+
+export interface ClubLevelSpec {
+  level: number;
+  title: string;
+  minScore: number;
+  nextScore: number | null;
+  colorHex: string;
+}
+
+export const CLUB_LEVELS: ClubLevelSpec[] = [
+  { level: 1, title: 'قبيلة ناشئة', minScore: 0, nextScore: 1000, colorHex: '#9A9AA6' },
+  { level: 2, title: 'قبيلة صاعدة', minScore: 1000, nextScore: 5000, colorHex: '#2DD4BF' },
+  { level: 3, title: 'قبيلة الفرسان', minScore: 5000, nextScore: 15000, colorHex: '#60A5FA' },
+  { level: 4, title: 'قبيلة النخبة', minScore: 15000, nextScore: 50000, colorHex: '#C084FC' },
+  { level: 5, title: 'قبيلة الملوك', minScore: 50000, nextScore: 150000, colorHex: '#F5B82E' },
+  { level: 6, title: 'قبيلة الأساطير', minScore: 150000, nextScore: null, colorHex: '#FB7185' },
+];
+
+export function clubLevelFor(totalScore: number): ClubLevelSpec & { progressPct: number } {
+  const score = Math.max(0, totalScore || 0);
+  let spec = CLUB_LEVELS[0];
+  for (const item of CLUB_LEVELS) {
+    if (score >= item.minScore) spec = item;
+  }
+  const progressPct =
+    spec.nextScore === null
+      ? 100
+      : Math.max(
+          4,
+          Math.min(100, Math.round(((score - spec.minScore) / (spec.nextScore - spec.minScore)) * 100))
+        );
+  return { ...spec, progressPct };
+}
+
+export function getSavedClubId(uid: string): string {
+  try {
+    return localStorage.getItem(`fff_my_club_${uid}`) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setSavedClubId(uid: string, clubId: string): void {
+  try {
+    if (clubId) localStorage.setItem(`fff_my_club_${uid}`, clubId);
+    else localStorage.removeItem(`fff_my_club_${uid}`);
+  } catch {
+    // ignore storage errors
+  }
 }
 
 export interface ClubMember {
@@ -1292,8 +1603,16 @@ export interface RoomLiveState {
   videoTitle: string;
   videoSource: string;
   videoKind: 'mp4' | 'youtube';
+  videoPlaying?: boolean;
+  videoPositionMs?: number;
+  videoVolume?: number;
+  videoHostName?: string;
   musicTrackId: string;
   musicPlaying: boolean;
+  musicTitle?: string;
+  musicDjName?: string;
+  musicPositionMs?: number;
+  musicVolume?: number;
   timerEndsAtMs: number;
   fxName: string;
   fxTriggeredAtMs: number;
@@ -1304,6 +1623,10 @@ export interface RoomLiveState {
   pollVotesA: number;
   pollVotesB: number;
   mutedSeats: number[];
+  ambiencePreset?: 'off' | 'obsidian' | 'aurora' | 'sunset' | 'neon' | 'starlight' | 'emerald' | 'velvet';
+  ambienceMood?: 'none' | 'sparkles' | 'floating_orbs' | 'embers' | 'rain' | 'pulse';
+  ambienceIntensity?: number;
+  ambienceDim?: number;
   updatedAt?: unknown;
 }
 
@@ -1340,6 +1663,170 @@ export interface AdminAuditLog {
   targetName: string;
   details: string;
   createdAt?: unknown;
+}
+
+export type WarningSeverity = 'notice' | 'warning' | 'strike' | 'temp_ban';
+export type WarningCategory = 'spam' | 'harassment' | 'hate' | 'sexual' | 'violence' | 'other';
+
+export interface UserWarning {
+  id: string;
+  userId: string;
+  issuerId: string;
+  issuerName: string;
+  severity: WarningSeverity;
+  category: WarningCategory;
+  reason: string;
+  strikeNumber: number;
+  isActive: boolean;
+  createdAt?: unknown;
+}
+
+export interface SecurityConfig {
+  antiSpamEnabled: boolean;
+  maxMessagesPer10s: number;
+  autoMuteSeconds: number;
+  blockDuplicateMessages: boolean;
+  blockExternalLinks: boolean;
+  autoBanStrikeLimit: number;
+  updatedBy?: string;
+  updatedAt?: unknown;
+}
+
+export const DEFAULT_SECURITY_CONFIG: SecurityConfig = {
+  antiSpamEnabled: true,
+  maxMessagesPer10s: 5,
+  autoMuteSeconds: 30,
+  blockDuplicateMessages: true,
+  blockExternalLinks: true,
+  autoBanStrikeLimit: 3,
+};
+
+export interface AppPermissionFlags {
+  canManageReports: boolean;
+  canIssueWarnings: boolean;
+  canBanUsers: boolean;
+  canManageRooms: boolean;
+  canEditVipAndCoins: boolean;
+  canEditRolesAndBanners: boolean;
+  canEditPublicId: boolean;
+  canManageSecurityPolicy: boolean;
+  canViewAuditLog: boolean;
+}
+
+export type AppPermissionKey = keyof AppPermissionFlags;
+
+export interface StaffPermissionDoc extends AppPermissionFlags {
+  targetId: string;
+  updatedBy?: string;
+  updatedAt?: unknown;
+}
+
+export const APP_PERMISSION_META: readonly {
+  key: AppPermissionKey;
+  label: string;
+  description: string;
+}[] = [
+  {
+    key: 'canManageReports',
+    label: 'إدارة البلاغات',
+    description: 'مراجعة البلاغات وتغيير حالتها وإغلاقها',
+  },
+  {
+    key: 'canIssueWarnings',
+    label: 'إصدار الإنذارات المتدرجة',
+    description: 'توجيه تنبيهات وإنذارات رسمية ومخالفات مسجلة',
+  },
+  {
+    key: 'canBanUsers',
+    label: 'إيقاف وفك إيقاف الحسابات',
+    description: 'تجميد الحسابات المخالفة أو استعادتها',
+  },
+  {
+    key: 'canManageRooms',
+    label: 'إدارة الغرف الصوتية',
+    description: 'تمييز وتعطيل وتفعيل وحذف الغرف',
+  },
+  {
+    key: 'canEditVipAndCoins',
+    label: 'تعديل VIP والعملات',
+    description: 'رفع مستوى VIP أو منح عملات للأعضاء',
+  },
+  {
+    key: 'canEditRolesAndBanners',
+    label: 'إدارة الرتب والبنرات',
+    description: 'تعيين المشرفين والأدمن ومنح البنر الإداري الرسمي',
+  },
+  {
+    key: 'canEditPublicId',
+    label: 'تعديل أرقام ID',
+    description: 'تخصيص رقم الحساب ونمطه وإعدادات الأرقام الجديدة',
+  },
+  {
+    key: 'canManageSecurityPolicy',
+    label: 'سياسات الحماية التلقائية',
+    description: 'تعديل إعدادات منع السبام وحدود الإنذارات',
+  },
+  {
+    key: 'canViewAuditLog',
+    label: 'عرض سجل التدقيق',
+    description: 'الاطلاع الكامل على جميع العمليات الإدارية',
+  },
+] as const;
+
+export const ROLE_DEFAULT_PERMISSIONS: Record<UserProfile['role'], AppPermissionFlags> = {
+  admin: {
+    canManageReports: true,
+    canIssueWarnings: true,
+    canBanUsers: true,
+    canManageRooms: true,
+    canEditVipAndCoins: true,
+    canEditRolesAndBanners: true,
+    canEditPublicId: true,
+    canManageSecurityPolicy: true,
+    canViewAuditLog: true,
+  },
+  moderator: {
+    canManageReports: true,
+    canIssueWarnings: true,
+    canBanUsers: false,
+    canManageRooms: true,
+    canEditVipAndCoins: false,
+    canEditRolesAndBanners: false,
+    canEditPublicId: false,
+    canManageSecurityPolicy: false,
+    canViewAuditLog: true,
+  },
+  member: {
+    canManageReports: false,
+    canIssueWarnings: false,
+    canBanUsers: false,
+    canManageRooms: false,
+    canEditVipAndCoins: false,
+    canEditRolesAndBanners: false,
+    canEditPublicId: false,
+    canManageSecurityPolicy: false,
+    canViewAuditLog: false,
+  },
+};
+
+export function resolveEffectivePermissions(
+  role: UserProfile['role'],
+  roleOverride?: Partial<AppPermissionFlags> | null
+): AppPermissionFlags {
+  if (role === 'admin') return ROLE_DEFAULT_PERMISSIONS.admin;
+  const base = ROLE_DEFAULT_PERMISSIONS[role] || ROLE_DEFAULT_PERMISSIONS.member;
+  if (!roleOverride) return base;
+  return {
+    canManageReports: Boolean(roleOverride.canManageReports ?? base.canManageReports),
+    canIssueWarnings: Boolean(roleOverride.canIssueWarnings ?? base.canIssueWarnings),
+    canBanUsers: Boolean(roleOverride.canBanUsers ?? base.canBanUsers),
+    canManageRooms: Boolean(roleOverride.canManageRooms ?? base.canManageRooms),
+    canEditVipAndCoins: Boolean(roleOverride.canEditVipAndCoins ?? base.canEditVipAndCoins),
+    canEditRolesAndBanners: Boolean(roleOverride.canEditRolesAndBanners ?? base.canEditRolesAndBanners),
+    canEditPublicId: Boolean(roleOverride.canEditPublicId ?? base.canEditPublicId),
+    canManageSecurityPolicy: Boolean(roleOverride.canManageSecurityPolicy ?? base.canManageSecurityPolicy),
+    canViewAuditLog: Boolean(roleOverride.canViewAuditLog ?? base.canViewAuditLog),
+  };
 }
 
 export const DAILY_CHECKIN_REWARDS = [150, 250, 400, 600, 900, 1300, 2500];

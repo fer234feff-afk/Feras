@@ -1,24 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Camera, Check, Image as ImageIcon, ImagePlus, Lock, Radio, RotateCcw, Type, X } from 'lucide-react';
-import dominoImg from '../../assets/images/toptop_domino_game_1796691410078.jpg';
-import ludoImg from '../../assets/images/toptop_ludo_game_1796691409070.jpg';
 import partyImg from '../../assets/images/toptop_party_stage_1796691410908.jpg';
-import unoImg from '../../assets/images/toptop_uno_cards_1796691410598.jpg';
 import { VoiceRoom } from '../../types/app';
 import { GoldButton, SecondaryButton, useToast } from '../ui/LuxUI';
 
 export const ROOM_LOGO_PRESETS = [
   { id: 'default', label: 'افتراضي', url: '' },
-  { id: 'ludo', label: 'لودو', url: ludoImg },
-  { id: 'domino', label: 'دومينو', url: dominoImg },
-  { id: 'uno', label: 'أونو', url: unoImg },
+  { id: 'party', label: 'حفلة', url: partyImg },
 ];
 
 export const ROOM_COVER_BANNERS = [
   { id: 'none', label: 'بدون غلاف', url: '' },
   { id: 'party', label: 'حفلة', url: partyImg },
-  { id: 'ludo', label: 'لودو', url: ludoImg },
-  { id: 'domino', label: 'دومينو', url: dominoImg },
 ];
 
 export async function compressRoomImageFile(

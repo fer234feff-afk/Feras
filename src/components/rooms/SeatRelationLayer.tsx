@@ -1,6 +1,6 @@
 import React, { useLayoutEffect, useState } from 'react';
 import { Relationship, RelationType } from '../../types/app';
-import { RelationWaveBeam } from './RelationWaveBeam';
+import { SeatRelationBeam } from './SeatRelationBeam';
 
 export interface SeatRelationBadge {
   accentHex: string;
@@ -40,9 +40,8 @@ export const SeatRelationLayer: React.FC<SeatRelationLayerProps> = ({
       relationType: RelationType;
       midX: number;
       midY: number;
-      angleDeg: number;
       beamWidth: number;
-      scale: number;
+      touchWidth: number;
       level: number;
       speaking: boolean;
     }>
@@ -54,7 +53,10 @@ export const SeatRelationLayer: React.FC<SeatRelationLayerProps> = ({
 
   useLayoutEffect(() => {
     const container = containerRef.current;
-    if (!container) return;
+    if (!container) {
+      setCoords((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
 
     const updateCoords = () => {
       const containerRect = container.getBoundingClientRect();
@@ -67,38 +69,22 @@ export const SeatRelationLayer: React.FC<SeatRelationLayerProps> = ({
           const rectA = elA.getBoundingClientRect();
           const rectB = elB.getBoundingClientRect();
 
-          const x1 = rectA.left + rectA.width / 2 - containerRect.left;
+          const leftRect = rectA.left <= rectB.left ? rectA : rectB;
+          const rightRect = rectA.left <= rectB.left ? rectB : rectA;
+
           const y1 = rectA.top + rectA.height / 2 - containerRect.top;
-          const x2 = rectB.left + rectB.width / 2 - containerRect.left;
           const y2 = rectB.top + rectB.height / 2 - containerRect.top;
+          const dy = Math.abs(y2 - y1);
+          const minHeight = Math.min(rectA.height, rectB.height);
+          const edgeGap = rightRect.left - leftRect.right;
 
-          let startX = x1;
-          let startY = y1;
-          let endX = x2;
-          let endY = y2;
+          // Only render horizontally aligned same-row adjacent pairs with positive clear space
+          if (edgeGap < 14 || dy > minHeight * 0.35) return null;
 
-          // Normalize order so dx >= 0 (beam points left-to-right, emblem stays upright)
-          if (endX < startX || (endX === startX && endY < startY)) {
-            startX = x2;
-            startY = y2;
-            endX = x1;
-            endY = y1;
-          }
-
-          const dx = endX - startX;
-          const dy = endY - startY;
-          const centerDist = Math.hypot(dx, dy);
-          if (centerDist < 10) return null;
-
-          const angleDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
-          const midX = (startX + endX) / 2;
-          const midY = (startY + endY) / 2;
-
-          const radius = Math.max(rectA.width, rectB.width) / 2;
-          const idealSpan = Math.max(68, centerDist - radius * 1.4);
-          const beamWidth = Math.round(idealSpan);
-          const svgWidth = Math.max(96, beamWidth);
-          const scale = Math.min(1, idealSpan / svgWidth);
+          const midX = (leftRect.right + rightRect.left) / 2 - containerRect.left;
+          const midY = (y1 + y2) / 2;
+          const beamWidth = Math.max(28, Math.round(edgeGap + 8));
+          const touchWidth = Math.min(Math.max(22, Math.round(edgeGap - 4)), 40);
 
           return {
             id: link.id,
@@ -106,75 +92,109 @@ export const SeatRelationLayer: React.FC<SeatRelationLayerProps> = ({
             relationType: link.rel.relationType,
             midX,
             midY,
-            angleDeg,
             beamWidth,
-            scale,
+            touchWidth,
             level: link.level,
             speaking: link.speaking,
           };
         })
         .filter((item): item is NonNullable<typeof item> => item !== null);
 
-      setCoords(newCoords);
+      setCoords((prev) => {
+        if (
+          prev.length === newCoords.length &&
+          prev.every((p, idx) => {
+            const n = newCoords[idx];
+            return (
+              p.id === n.id &&
+              p.relationType === n.relationType &&
+              p.midX === n.midX &&
+              p.midY === n.midY &&
+              p.beamWidth === n.beamWidth &&
+              p.touchWidth === n.touchWidth &&
+              p.level === n.level &&
+              p.speaking === n.speaking
+            );
+          })
+        ) {
+          return prev;
+        }
+        return newCoords;
+      });
+    };
+
+    let scheduledRaf = 0;
+    const scheduleUpdate = () => {
+      if (scheduledRaf) return;
+      scheduledRaf = window.requestAnimationFrame(() => {
+        scheduledRaf = 0;
+        updateCoords();
+      });
     };
 
     updateCoords();
+    const rafId = window.requestAnimationFrame(updateCoords);
 
     const resizeObserver = new ResizeObserver(() => {
-      updateCoords();
+      scheduleUpdate();
     });
     resizeObserver.observe(container);
 
-    window.addEventListener('resize', updateCoords);
+    window.addEventListener('resize', scheduleUpdate);
 
     return () => {
+      window.cancelAnimationFrame(rafId);
+      if (scheduledRaf) window.cancelAnimationFrame(scheduledRaf);
       resizeObserver.disconnect();
-      window.removeEventListener('resize', updateCoords);
+      window.removeEventListener('resize', scheduleUpdate);
     };
   }, [containerRef, dependencyKey]);
 
   if (coords.length === 0) return null;
 
   return (
-    <div className="absolute inset-0 w-full h-full pointer-events-none z-10 overflow-visible">
-      {coords.map((item) => (
-        <div
-          key={item.id}
-          style={{
-            position: 'absolute',
-            left: `${item.midX}px`,
-            top: `${item.midY}px`,
-            transform: `translate(-50%, -50%) rotate(${item.angleDeg}deg) scale(${item.scale})`,
-            transformOrigin: 'center center',
-          }}
-          className="pointer-events-none"
-        >
-          <RelationWaveBeam
-            relationType={item.relationType}
-            width={item.beamWidth}
-            compact={true}
-            celebration={false}
-            emblemAngleDeg={-item.angleDeg}
-          />
-        </div>
-      ))}
+    <>
+      <div className="absolute inset-0 w-full h-full pointer-events-none z-[5] overflow-visible">
+        {coords.map((item) => (
+          <div
+            key={item.id}
+            style={{
+              position: 'absolute',
+              left: `${item.midX}px`,
+              top: `${item.midY}px`,
+              transform: 'translate(-50%, -50%)',
+            }}
+            className="pointer-events-none"
+          >
+            <SeatRelationBeam
+              relationType={item.relationType}
+              compact
+              roomFit
+              widthPx={item.beamWidth}
+            />
+          </div>
+        ))}
+      </div>
 
-      {coords.map((item) => (
-        <button
-          key={`touch-${item.id}`}
-          type="button"
-          onClick={() => onSelectRelation?.(item.rel)}
-          title={`علاقة مستوى ${item.level}`}
-          aria-label="عرض تفاصيل العلاقة"
-          className="pointer-events-auto absolute w-11 h-11 -translate-x-1/2 -translate-y-1/2 rounded-full cursor-pointer z-20 focus:outline-none flex items-center justify-center group"
-          style={{
-            left: `${item.midX}px`,
-            top: `${item.midY}px`,
-          }}
-        >
-          <span className="sr-only">تفاصيل العلاقة مستوى {item.level}</span>
-        </button>
-      ))}
-    </div>
+      <div className="absolute inset-0 w-full h-full pointer-events-none z-20 overflow-visible">
+        {coords.map((item) => (
+          <button
+            key={`touch-${item.id}`}
+            type="button"
+            onClick={() => onSelectRelation?.(item.rel)}
+            title={`علاقة مستوى ${item.level}`}
+            aria-label="عرض تفاصيل العلاقة"
+            className="pointer-events-auto absolute h-7 -translate-x-1/2 -translate-y-1/2 rounded-full cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 flex items-center justify-center"
+            style={{
+              left: `${item.midX}px`,
+              top: `${item.midY}px`,
+              width: `${item.touchWidth}px`,
+            }}
+          >
+            <span className="sr-only">تفاصيل العلاقة مستوى {item.level}</span>
+          </button>
+        ))}
+      </div>
+    </>
   );
 };

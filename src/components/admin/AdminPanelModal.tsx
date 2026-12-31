@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   DocumentData,
   QueryDocumentSnapshot,
@@ -21,15 +22,18 @@ import {
   ChevronDown,
   Clock,
   Coins,
+  Copy,
   Crown,
   FileText,
   Flag,
   Gem,
   History,
   Lock,
+  Megaphone,
   MoreHorizontal,
   Pin,
   Power,
+  PowerOff,
   Radio,
   Search,
   Shield,
@@ -48,7 +52,9 @@ import {
   STARTER_ROOM_IDS,
   adminDeleteRoom,
   adminGrantCoins,
+  adminSetAllRoomsActive,
   adminSetUserRole,
+  adminSetUserStaffBadge,
   adminSetUserVip,
   adminToggleUserBan,
   adminUpdatePublicIdSettings,
@@ -56,19 +62,28 @@ import {
   adminUpdateRoomFlags,
   adminUpdateUserPublicId,
   subscribePublicIdSettings,
+  subscribeSecurityConfig,
 } from '../../services/firestoreService';
+import { QuickAdminControlsSheet, QuickAdminMode } from './QuickAdminControlsSheet';
+import { AdminSecurityTab } from './AdminSecurityTab';
+import { IssueWarningSheet } from './IssueWarningSheet';
 import {
   AdminAuditLog,
   DEFAULT_PUBLIC_ID_LENGTH,
+  DEFAULT_SECURITY_CONFIG,
   PUBLIC_ID_LENGTH_OPTIONS,
   PUBLIC_ID_STYLES,
   PublicIdLength,
   PublicIdSettings,
   PublicIdStyleId,
+  STAFF_BADGE_CATALOG,
+  SecurityConfig,
+  StaffBadgeId,
   UserProfile,
   UserReport,
   VIP_LEVELS,
   VoiceRoom,
+  WarningCategory,
   formatNum,
   formatPublicId,
   formatShortRoomId,
@@ -77,6 +92,7 @@ import {
   matchesPublicIdQuery,
   normalizeAsciiDigits,
   resolvePublicIdStyle,
+  resolveStaffBadge,
   tsMillis,
   validatePublicIdInput,
   vipLevelFor,
@@ -88,6 +104,7 @@ import {
   GoldButton,
   PublicIdBadge,
   SecondaryButton,
+  StaffProfileBanner,
   VipBadge,
   VipUsername,
   useToast,
@@ -121,11 +138,11 @@ export interface AdminPanelModalProps {
   onOpenUserProfile?: (userId: string) => void;
 }
 
-type TabId = 'members' | 'reports' | 'rooms' | 'log';
+type TabId = 'members' | 'reports' | 'rooms' | 'security' | 'log';
 type MemberFilterId = 'all' | 'online' | 'offline' | 'vip' | 'suspended';
 type ReportFilterId = 'pending' | 'all' | 'closed';
 type RoomFilterId = 'all' | 'active' | 'featured' | 'inactive';
-type LogFilterId = 'all' | 'economy' | 'moderation' | 'content';
+type LogFilterId = 'all' | 'economy' | 'moderation' | 'security' | 'content';
 
 type ConfirmState =
   | {
@@ -147,6 +164,12 @@ type ConfirmState =
       user: UserProfile;
       nextPublicId: number;
       nextStyle: PublicIdStyleId;
+    }
+  | {
+      kind: 'disable_all_rooms';
+    }
+  | {
+      kind: 'enable_all_rooms';
     };
 
 const numberFormat = new Intl.NumberFormat('ar-SA');
@@ -156,6 +179,7 @@ const adminTabs = [
   { id: 'members', label: 'الأعضاء', icon: Users },
   { id: 'reports', label: 'البلاغات', icon: Flag },
   { id: 'rooms', label: 'الغرف', icon: Radio },
+  { id: 'security', label: 'الأمان', icon: ShieldAlert },
   { id: 'log', label: 'السجل', icon: FileText },
 ] as const;
 
@@ -279,6 +303,8 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
 
   const [extraUsersMap, setExtraUsersMap] = useState<Record<string, UserProfile>>({});
   const requestedProfileIdsRef = useRef<Set<string>>(new Set());
+  const walletReqIdRef = useRef(0);
+  const lastSyncedUserRef = useRef<UserProfile | null>(null);
 
   const [loadingState, setLoadingState] = useState({
     users: true,
@@ -308,6 +334,9 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     DEFAULT_PUBLIC_ID_LENGTH
   );
   const [selectedPublicIdStyle, setSelectedPublicIdStyle] = useState<PublicIdStyleId>('default');
+  const [selectedStaffBadgeId, setSelectedStaffBadgeId] = useState<StaffBadgeId>('none');
+  const [customStaffBadgeTitle, setCustomStaffBadgeTitle] = useState<string>('');
+  const [staffPreviewVariant, setStaffPreviewVariant] = useState<'banner' | 'compact' | 'pill'>('compact');
   const [publicIdServerError, setPublicIdServerError] = useState<string>('');
 
   // Global publicId settings state
@@ -328,6 +357,14 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   const [busyRoomId, setBusyRoomId] = useState<string | null>(null);
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
+  const [quickSheetOpen, setQuickSheetOpen] = useState(false);
+  const [quickSheetMode, setQuickSheetMode] = useState<QuickAdminMode>('broadcast');
+  const [securityConfig, setSecurityConfig] = useState<SecurityConfig>(DEFAULT_SECURITY_CONFIG);
+  const [warningTarget, setWarningTarget] = useState<{
+    user: UserProfile;
+    initialCategory?: WarningCategory;
+    initialReason?: string;
+  } | null>(null);
 
   const { showToast } = useToast();
 
@@ -380,13 +417,21 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !editingUser && !confirmState) {
+      if (e.key === 'Escape' && !editingUser && !confirmState && !quickSheetOpen && !warningTarget) {
         onClose();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [open, onClose, editingUser, confirmState]);
+  }, [open, onClose, editingUser, confirmState, quickSheetOpen, warningTarget]);
+
+  useEffect(() => {
+    if (!open) return;
+    const unsub = subscribeSecurityConfig((cfg) => {
+      setSecurityConfig(cfg);
+    });
+    return () => unsub();
+  }, [open]);
 
   // Global publicId settings listener + reset paginated state on close
   useEffect(() => {
@@ -711,15 +756,31 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     };
   }, [open, reports, usersById, loadingState.users]);
 
-  // Sync editing user
+  // Sync editing user only when Firestore delivers a newer snapshot with changed fields
   useEffect(() => {
-    if (!editingUser) return;
+    if (!editingUser) {
+      lastSyncedUserRef.current = null;
+      return;
+    }
     const latest = usersById[editingUser.id];
-    if (latest) {
+    if (!latest || latest === lastSyncedUserRef.current) return;
+    const prev = lastSyncedUserRef.current;
+    lastSyncedUserRef.current = latest;
+    if (latest !== editingUser) {
       setEditingUser(latest);
+    }
+    if (!prev || prev.id !== latest.id) return;
+    if (latest.role !== prev.role) {
       setSelectedRole(latest.role);
+    }
+    if ((latest.staffBadgeId || 'none') !== (prev.staffBadgeId || 'none')) {
+      setSelectedStaffBadgeId(latest.staffBadgeId || 'none');
+    }
+    if ((latest.staffBadgeTitle || '') !== (prev.staffBadgeTitle || '')) {
+      setCustomStaffBadgeTitle(latest.staffBadgeTitle || '');
+    }
+    if (latest.publicId !== prev.publicId) {
       setCustomPublicIdInput(String(latest.publicId || ''));
-      setSelectedPublicIdStyle(resolvePublicIdStyle(latest.publicIdStyle).id);
       const len = String(latest.publicId || '').length;
       if (PUBLIC_ID_LENGTH_OPTIONS.includes(len as PublicIdLength)) {
         setSelectedPublicIdLength(len as PublicIdLength);
@@ -728,7 +789,10 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
       }
       setPublicIdServerError('');
     }
-  }, [usersById, editingUser?.id]);
+    if (resolvePublicIdStyle(latest.publicIdStyle).id !== resolvePublicIdStyle(prev.publicIdStyle).id) {
+      setSelectedPublicIdStyle(resolvePublicIdStyle(latest.publicIdStyle).id);
+    }
+  }, [usersById, editingUser]);
 
   // Determine status for member
   const getMemberStatus = (u: UserProfile): AdminMemberStatus => {
@@ -862,8 +926,26 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
         ) {
           return false;
         }
+      } else if (logFilter === 'security') {
+        if (
+          !lg.action.includes('إنذار') &&
+          !lg.action.includes('تنبيه') &&
+          !lg.action.includes('مخالفة') &&
+          !lg.action.includes('حماية') &&
+          !lg.action.includes('صلاحيات') &&
+          !lg.action.includes('إيقاف مؤقت')
+        ) {
+          return false;
+        }
       } else if (logFilter === 'content') {
-        if (!lg.action.includes('بلاغ') && !lg.action.includes('غرفة')) return false;
+        if (
+          !lg.action.includes('بلاغ') &&
+          !lg.action.includes('غرفة') &&
+          !lg.action.includes('غرف') &&
+          !lg.action.includes('إشعار')
+        ) {
+          return false;
+        }
       }
       if (!q) return true;
       return (
@@ -886,12 +968,15 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   }, [kpiCounts, users.length, memberCounts.vip, reportCounts.pending, roomCounts.active]);
 
   // User editor actions
-  const openEditorForUser = (u: UserProfile) => {
+  const openEditorForUser = useCallback((u: UserProfile) => {
     const lvl = vipLevelFor(u.vipPoints || 0);
+    lastSyncedUserRef.current = u;
     setEditingUser(u);
     setSelectedVipLevel(lvl);
     setCustomPointsInput(String(u.vipPoints || 0));
     setSelectedRole(u.role);
+    setSelectedStaffBadgeId(u.staffBadgeId || 'none');
+    setCustomStaffBadgeTitle(u.staffBadgeTitle || '');
     setCustomPublicIdInput(String(u.publicId || ''));
     setSelectedPublicIdStyle(resolvePublicIdStyle(u.publicIdStyle).id);
     const curLen = String(u.publicId || '').length;
@@ -903,8 +988,10 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     setPublicIdServerError('');
     setTargetBalance(null);
     setBalanceStatus('loading');
+    const reqId = ++walletReqIdRef.current;
     void getDoc(doc(db, 'wallets', u.id))
       .then((snap) => {
+        if (walletReqIdRef.current !== reqId) return;
         if (snap.exists()) {
           setTargetBalance((snap.data().balance as number) ?? 0);
           setBalanceStatus('ready');
@@ -914,9 +1001,10 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
         }
       })
       .catch(() => {
+        if (walletReqIdRef.current !== reqId) return;
         setBalanceStatus('missing');
       });
-  };
+  }, []);
 
   const handleSelectVipPreset = (lvl: number) => {
     setSelectedVipLevel(lvl);
@@ -1129,6 +1217,56 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     void executeRoleChange(editingUser, nextRole);
   };
 
+  const staffBadgeChanged = useMemo(() => {
+    if (!editingUser) return false;
+    const curId: StaffBadgeId = editingUser.staffBadgeId || 'none';
+    const curTitle = (editingUser.staffBadgeTitle || '').trim();
+    const nextTitle = selectedStaffBadgeId === 'none' ? '' : customStaffBadgeTitle.trim();
+    return selectedStaffBadgeId !== curId || nextTitle !== curTitle;
+  }, [editingUser, selectedStaffBadgeId, customStaffBadgeTitle]);
+
+  const handleSaveStaffBadge = async () => {
+    if (!editingUser || !staffBadgeChanged) return;
+    setBusyKey('staffBadge');
+    try {
+      const nextTitle = selectedStaffBadgeId === 'none' ? '' : customStaffBadgeTitle.trim().slice(0, 32);
+      await adminSetUserStaffBadge({
+        actor,
+        target: editingUser,
+        staffBadgeId: selectedStaffBadgeId,
+        staffBadgeTitle: nextTitle,
+      });
+      setExtraUsersMap((prev) =>
+        prev[editingUser.id]
+          ? {
+              ...prev,
+              [editingUser.id]: {
+                ...prev[editingUser.id],
+                staffBadgeId: selectedStaffBadgeId,
+                staffBadgeTitle: nextTitle,
+              },
+            }
+          : prev
+      );
+      setEditingUser((prev) =>
+        prev && prev.id === editingUser.id
+          ? { ...prev, staffBadgeId: selectedStaffBadgeId, staffBadgeTitle: nextTitle }
+          : prev
+      );
+      const resolved = resolveStaffBadge(selectedStaffBadgeId, nextTitle);
+      showToast(
+        resolved
+          ? `تم منح ${editingUser.displayName} البنر الرسمي: ${resolved.displayTitle}`
+          : `تمت إزالة البنر الإداري عن ${editingUser.displayName}`,
+        'success'
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'تعذر تحديث البنر الإداري.', 'error');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const executeBanToggle = async (user: UserProfile, nextBan: boolean) => {
     setBusyKey('ban');
     try {
@@ -1283,6 +1421,30 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
           nextPublicId: confirmState.nextPublicId,
           nextStyle: confirmState.nextStyle,
         });
+      } else if (confirmState.kind === 'disable_all_rooms') {
+        const { updatedCount } = await adminSetAllRoomsActive({
+          actor,
+          isActive: false,
+        });
+        setStatsRefreshTick((t) => t + 1);
+        showToast(
+          updatedCount > 0
+            ? `تم تعطيل ${formatNum(updatedCount)} غرفة نشطة مؤقتاً`
+            : 'لا توجد غرف نشطة حالياً.',
+          'gold'
+        );
+      } else if (confirmState.kind === 'enable_all_rooms') {
+        const { updatedCount } = await adminSetAllRoomsActive({
+          actor,
+          isActive: true,
+        });
+        setStatsRefreshTick((t) => t + 1);
+        showToast(
+          updatedCount > 0
+            ? `تم إعادة تفعيل ${formatNum(updatedCount)} غرفة بنجاح`
+            : 'لا توجد غرف متوقفة حالياً.',
+          'success'
+        );
       }
       setConfirmState(null);
     } catch (err) {
@@ -1336,26 +1498,165 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
         tone: 'gold' as const,
       };
     }
+    if (confirmState.kind === 'disable_all_rooms') {
+      return {
+        title: 'تأكيد تعطيل جميع الغرف النشطة',
+        message: `سيتم تعطيل جميع الغرف النشطة مؤقتاً (${numberFormat.format(stats.activeRooms)} غرفة) وإخفاؤها عن الأعضاء حتى تعيد تفعيلها.`,
+        confirmLabel: 'تعطيل الجميع',
+        tone: 'danger' as const,
+      };
+    }
+    if (confirmState.kind === 'enable_all_rooms') {
+      return {
+        title: 'تأكيد إعادة تفعيل الغرف المتوقفة',
+        message: 'سيتم إعادة تنشيط جميع الغرف المتوقفة وإظهارها مجدداً لجميع الأعضاء.',
+        confirmLabel: 'تفعيل الجميع',
+        tone: 'teal' as const,
+      };
+    }
     return {
       title: 'تأكيد تغيير الصلاحية الإدارية',
       message: `هل تريد تغيير رتبة "${confirmState.user.displayName}" (ID ${formatPublicId(confirmState.user.publicId)}) إلى "${ROLE_META[confirmState.nextRole].label}"؟ سيتم إشعار العضو وتوثيق العملية في السجل.`,
       confirmLabel: 'تأكيد التغيير',
       tone: 'gold' as const,
     };
-  }, [confirmState]);
+  }, [confirmState, stats.activeRooms]);
+
+  const renderedMembersList = useMemo(() => {
+    return visibleMembers.map((m) => {
+      const roleMeta = ROLE_META[m.role] || ROLE_META.member;
+
+      return (
+        <article
+          key={m.id}
+          className="group flex flex-wrap items-center gap-3 rounded-2xl border border-white/[0.09] bg-gradient-to-l from-white/[0.045] to-white/[0.018] p-3 transition hover:border-white/20 hover:bg-white/[0.055] sm:flex-nowrap sm:px-4"
+        >
+          {/* Avatar & Info Button */}
+          <button
+            type="button"
+            onClick={() => openEditorForUser(m.userProfile)}
+            className="flex min-w-0 flex-1 items-center gap-3 text-right cursor-pointer"
+          >
+            <span className="grid h-12 w-12 shrink-0 place-items-center overflow-hidden rounded-full border border-white/25 bg-white/[0.08] text-sm font-bold text-white/75">
+              {m.avatarUrl ? (
+                <img
+                  src={m.avatarUrl}
+                  alt=""
+                  loading="lazy"
+                  decoding="async"
+                  className="h-full w-full object-cover"
+                  referrerPolicy="no-referrer"
+                />
+              ) : (
+                m.name.slice(0, 1)
+              )}
+            </span>
+
+            <span className="min-w-0 flex-1">
+              <span className="flex flex-wrap items-center gap-2">
+                <span className="truncate text-sm font-bold text-white/90">
+                  {m.name}
+                </span>
+                {m.vipLevel > 0 && (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-white/[0.07] px-2 py-0.5 text-[10px] text-white/75">
+                    <Crown className="h-3 w-3 text-amber-300" />
+                    VIP {numberFormat.format(m.vipLevel)}
+                  </span>
+                )}
+                <span
+                  className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${roleMeta.badgeClass}`}
+                >
+                  {roleMeta.label}
+                </span>
+                {m.userProfile.staffBadgeId && m.userProfile.staffBadgeId !== 'none' && (
+                  <StaffProfileBanner
+                    badgeId={m.userProfile.staffBadgeId}
+                    customTitle={m.userProfile.staffBadgeTitle}
+                    variant="pill"
+                  />
+                )}
+              </span>
+              <span className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-white/40">
+                <PublicIdBadge
+                  publicId={m.publicId}
+                  styleId={m.userProfile.publicIdStyle}
+                  size="xs"
+                />
+                <span>{numberFormat.format(m.points)} نقطة</span>
+              </span>
+            </span>
+          </button>
+
+          {/* Status Indicator */}
+          <span
+            className={`inline-flex min-h-8 items-center gap-2 rounded-full border px-3 text-[11px] ${
+              m.status === 'online'
+                ? 'border-white/20 bg-white/[0.07] text-white/80'
+                : m.status === 'suspended'
+                  ? 'border-rose-500/30 bg-rose-500/15 text-rose-300'
+                  : 'border-white/[0.09] bg-white/[0.025] text-white/45'
+            }`}
+          >
+            {m.status === 'suspended' ? (
+              <Ban className="h-3.5 w-3.5" />
+            ) : (
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  m.status === 'online' ? 'bg-emerald-400' : 'bg-white/25'
+                }`}
+              />
+            )}
+            {statusLabels[m.status]}
+          </span>
+
+          {/* Actions */}
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => openEditorForUser(m.userProfile)}
+              className="flex min-h-10 items-center gap-2 rounded-xl border border-white/[0.12] bg-white/[0.035] px-3 text-xs font-semibold text-white/70 hover:border-white/25 hover:bg-white/[0.08] hover:text-white cursor-pointer transition"
+            >
+              <span>إجراءات</span>
+              <ChevronDown className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (onOpenUserProfile) {
+                  onOpenUserProfile(m.id);
+                } else {
+                  openEditorForUser(m.userProfile);
+                }
+              }}
+              aria-label={`المزيد عن ${m.name}`}
+              className="grid h-10 w-10 place-items-center rounded-xl border border-white/[0.10] bg-white/[0.025] text-white/55 hover:bg-white/[0.08] hover:text-white cursor-pointer transition"
+            >
+              <MoreHorizontal className="h-4 w-4" />
+            </button>
+          </div>
+        </article>
+      );
+    });
+  }, [visibleMembers, openEditorForUser, onOpenUserProfile]);
+
+  const hasOverlayOpen = Boolean(editingUser || quickSheetOpen || warningTarget || confirmState);
 
   if (!open) return null;
 
-  return (
+  const panel = (
     <div
       role="dialog"
       aria-modal="true"
       aria-label="لوحة تحكم الإدارة"
       dir="rtl"
-      className="fixed inset-0 z-50 overflow-y-auto bg-[#080809] text-white animate-in fade-in duration-200"
+      className="fixed inset-0 z-[60] overflow-y-auto bg-[#080809] text-white"
       style={{ colorScheme: 'dark' }}
     >
-      <div className="mx-auto w-full max-w-6xl px-4 pb-12 pt-5 sm:px-6 lg:px-8">
+      <div
+        className={`mx-auto w-full max-w-6xl px-4 pb-12 pt-5 sm:px-6 lg:px-8 ${
+          hasOverlayOpen ? 'admin-pause-anims' : ''
+        }`}
+      >
         {/* Luxury Charcoal/Black Header */}
         <header className="mb-6 flex items-center justify-between border-b border-white/[0.08] pb-5">
           <div className="flex items-center gap-3">
@@ -1457,10 +1758,68 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
           })}
         </section>
 
+        {/* Quick Admin Action Bar */}
+        <section
+          aria-label="أدوات التحكم الإدارية السريعة"
+          className="mb-5 grid grid-cols-1 sm:grid-cols-2 gap-2.5"
+        >
+          <button
+            type="button"
+            onClick={() => {
+              setQuickSheetMode('broadcast');
+              setQuickSheetOpen(true);
+            }}
+            className="flex items-center justify-between gap-3 rounded-2xl border border-amber-400/30 bg-gradient-to-l from-amber-500/[0.12] via-white/[0.03] to-transparent hover:border-amber-400/55 px-4 py-3 text-right transition cursor-pointer active:scale-[0.99]"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <span className="w-10 h-10 rounded-xl bg-amber-400/18 border border-amber-400/35 text-amber-300 grid place-items-center shrink-0">
+                <Megaphone className="w-5 h-5" />
+              </span>
+              <div className="min-w-0">
+                <p className="text-xs sm:text-sm font-extrabold text-white truncate">
+                  إرسال إشعار عام للجميع
+                </p>
+                <p className="text-[11px] text-white/50 truncate">
+                  بث فوري لجميع الأعضاء أو أعضاء VIP
+                </p>
+              </div>
+            </div>
+            <span className="text-[11px] font-bold text-amber-300 shrink-0 px-2.5 py-1 rounded-full bg-amber-400/12 border border-amber-400/25">
+              بث سريع
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setQuickSheetMode('rooms');
+              setQuickSheetOpen(true);
+            }}
+            className="flex items-center justify-between gap-3 rounded-2xl border border-rose-500/30 bg-gradient-to-l from-rose-500/[0.12] via-white/[0.03] to-transparent hover:border-rose-500/55 px-4 py-3 text-right transition cursor-pointer active:scale-[0.99]"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <span className="w-10 h-10 rounded-xl bg-rose-500/18 border border-rose-500/35 text-rose-300 grid place-items-center shrink-0">
+                <PowerOff className="w-5 h-5" />
+              </span>
+              <div className="min-w-0">
+                <p className="text-xs sm:text-sm font-extrabold text-white truncate">
+                  تعطيل الغرف السريع
+                </p>
+                <p className="text-[11px] text-white/50 truncate tabular-nums">
+                  {numberFormat.format(stats.activeRooms)} غرفة نشطة الآن
+                </p>
+              </div>
+            </div>
+            <span className="text-[11px] font-bold text-rose-300 shrink-0 px-2.5 py-1 rounded-full bg-rose-500/12 border border-rose-500/25">
+              تحكم فوري
+            </span>
+          </button>
+        </section>
+
         {/* Navigation Tabs */}
         <nav
           aria-label="أقسام الإدارة"
-          className="mb-5 grid grid-cols-4 rounded-2xl border border-white/[0.10] bg-white/[0.025] p-1"
+          className="mb-5 grid grid-cols-5 rounded-2xl border border-white/[0.10] bg-white/[0.025] p-1 gap-0.5"
         >
           {adminTabs.map((tab) => {
             const Icon = tab.icon;
@@ -1687,111 +2046,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
               </div>
             ) : (
               <div className="space-y-2">
-                {visibleMembers.map((m) => {
-                  const roleMeta = ROLE_META[m.role] || ROLE_META.member;
-
-                  return (
-                    <article
-                      key={m.id}
-                      className="group flex flex-wrap items-center gap-3 rounded-2xl border border-white/[0.09] bg-gradient-to-l from-white/[0.045] to-white/[0.018] p-3 transition hover:border-white/20 hover:bg-white/[0.055] sm:flex-nowrap sm:px-4"
-                    >
-                      {/* Avatar & Info Button */}
-                      <button
-                        type="button"
-                        onClick={() => openEditorForUser(m.userProfile)}
-                        className="flex min-w-0 flex-1 items-center gap-3 text-right cursor-pointer"
-                      >
-                        <span className="grid h-12 w-12 shrink-0 place-items-center overflow-hidden rounded-full border border-white/25 bg-white/[0.08] text-sm font-bold text-white/75">
-                          {m.avatarUrl ? (
-                            <img
-                              src={m.avatarUrl}
-                              alt=""
-                              className="h-full w-full object-cover"
-                              referrerPolicy="no-referrer"
-                            />
-                          ) : (
-                            m.name.slice(0, 1)
-                          )}
-                        </span>
-
-                        <span className="min-w-0 flex-1">
-                          <span className="flex flex-wrap items-center gap-2">
-                            <span className="truncate text-sm font-bold text-white/90">
-                              {m.name}
-                            </span>
-                            {m.vipLevel > 0 && (
-                              <span className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-white/[0.07] px-2 py-0.5 text-[10px] text-white/75">
-                                <Crown className="h-3 w-3 text-amber-300" />
-                                VIP {numberFormat.format(m.vipLevel)}
-                              </span>
-                            )}
-                            <span
-                              className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${roleMeta.badgeClass}`}
-                            >
-                              {roleMeta.label}
-                            </span>
-                          </span>
-                          <span className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-white/40">
-                            <PublicIdBadge
-                              publicId={m.publicId}
-                              styleId={m.userProfile.publicIdStyle}
-                              size="xs"
-                            />
-                            <span>{numberFormat.format(m.points)} نقطة</span>
-                          </span>
-                        </span>
-                      </button>
-
-                      {/* Status Indicator */}
-                      <span
-                        className={`inline-flex min-h-8 items-center gap-2 rounded-full border px-3 text-[11px] ${
-                          m.status === 'online'
-                            ? 'border-white/20 bg-white/[0.07] text-white/80'
-                            : m.status === 'suspended'
-                              ? 'border-rose-500/30 bg-rose-500/15 text-rose-300'
-                              : 'border-white/[0.09] bg-white/[0.025] text-white/45'
-                        }`}
-                      >
-                        {m.status === 'suspended' ? (
-                          <Ban className="h-3.5 w-3.5" />
-                        ) : (
-                          <span
-                            className={`h-1.5 w-1.5 rounded-full ${
-                              m.status === 'online' ? 'bg-emerald-400' : 'bg-white/25'
-                            }`}
-                          />
-                        )}
-                        {statusLabels[m.status]}
-                      </span>
-
-                      {/* Actions */}
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => openEditorForUser(m.userProfile)}
-                          className="flex min-h-10 items-center gap-2 rounded-xl border border-white/[0.12] bg-white/[0.035] px-3 text-xs font-semibold text-white/70 hover:border-white/25 hover:bg-white/[0.08] hover:text-white cursor-pointer transition"
-                        >
-                          <span>إجراءات</span>
-                          <ChevronDown className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (onOpenUserProfile) {
-                              onOpenUserProfile(m.id);
-                            } else {
-                              openEditorForUser(m.userProfile);
-                            }
-                          }}
-                          aria-label={`المزيد عن ${m.name}`}
-                          className="grid h-10 w-10 place-items-center rounded-xl border border-white/[0.10] bg-white/[0.025] text-white/55 hover:bg-white/[0.08] hover:text-white cursor-pointer transition"
-                        >
-                          <MoreHorizontal className="h-4 w-4" />
-                        </button>
-                      </div>
-                    </article>
-                  );
-                })}
+                {renderedMembersList}
                 {hasMoreUsers && (
                   <div className="pt-2 flex justify-center">
                     <SecondaryButton
@@ -1941,15 +2196,35 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
 
                       <div className="flex items-center gap-2 flex-wrap pt-2.5 border-t border-white/[0.06]">
                         {targetUser && (
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => openEditorForUser(targetUser)}
-                            className="h-9 px-3 rounded-xl bg-white/[0.05] hover:bg-white/[0.10] border border-white/[0.08] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition"
-                          >
-                            <Shield className="w-3.5 h-3.5 text-amber-300" />
-                            <span>إدارة الحساب</span>
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => openEditorForUser(targetUser)}
+                              className="h-9 px-3 rounded-xl bg-white/[0.05] hover:bg-white/[0.10] border border-white/[0.08] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition"
+                            >
+                              <Shield className="w-3.5 h-3.5 text-amber-300" />
+                              <span>إدارة الحساب</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() =>
+                                setWarningTarget({
+                                  user: targetUser,
+                                  initialCategory:
+                                    rep.reason === 'underage' ? 'other' : rep.reason,
+                                  initialReason:
+                                    rep.details?.trim() ||
+                                    `بلاغ: ${REASON_LABELS[rep.reason] || rep.reason}`,
+                                })
+                              }
+                              className="h-9 px-3 rounded-xl bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/35 text-orange-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition"
+                            >
+                              <AlertTriangle className="w-3.5 h-3.5" />
+                              <span>إصدار إنذار</span>
+                            </button>
+                          </>
                         )}
 
                         {linkedRoom && (
@@ -2047,33 +2322,58 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
               )}
             </div>
 
-            {/* Filter Pills */}
-            <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar">
-              {[
-                { id: 'all' as RoomFilterId, label: 'الكل', count: roomCounts.all },
-                { id: 'active' as RoomFilterId, label: 'النشطة', count: roomCounts.active },
-                { id: 'featured' as RoomFilterId, label: 'المميزة', count: roomCounts.featured },
-                { id: 'inactive' as RoomFilterId, label: 'المتوقفة', count: roomCounts.inactive },
-              ].map((f) => {
-                const selected = roomFilter === f.id;
-                return (
+            {/* Filter Pills + Quick Bulk Controls */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar">
+                {[
+                  { id: 'all' as RoomFilterId, label: 'الكل', count: roomCounts.all },
+                  { id: 'active' as RoomFilterId, label: 'النشطة', count: roomCounts.active },
+                  { id: 'featured' as RoomFilterId, label: 'المميزة', count: roomCounts.featured },
+                  { id: 'inactive' as RoomFilterId, label: 'المتوقفة', count: roomCounts.inactive },
+                ].map((f) => {
+                  const selected = roomFilter === f.id;
+                  return (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setRoomFilter(f.id)}
+                      className={`flex min-h-10 shrink-0 items-center gap-2 rounded-full border px-4 text-xs font-semibold transition cursor-pointer ${
+                        selected
+                          ? 'border-white/35 bg-white/[0.12] text-white'
+                          : 'border-white/[0.09] bg-white/[0.025] text-white/50 hover:border-white/20 hover:text-white/80'
+                      }`}
+                    >
+                      <span>{f.label}</span>
+                      <span className="tabular-nums text-white/40">
+                        {numberFormat.format(f.count)}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center gap-2">
+                {stats.activeRooms > 0 && (
                   <button
-                    key={f.id}
                     type="button"
-                    onClick={() => setRoomFilter(f.id)}
-                    className={`flex min-h-10 shrink-0 items-center gap-2 rounded-full border px-4 text-xs font-semibold transition cursor-pointer ${
-                      selected
-                        ? 'border-white/35 bg-white/[0.12] text-white'
-                        : 'border-white/[0.09] bg-white/[0.025] text-white/50 hover:border-white/20 hover:text-white/80'
-                    }`}
+                    onClick={() => setConfirmState({ kind: 'disable_all_rooms' })}
+                    className="min-h-10 px-3.5 rounded-xl border border-rose-500/35 bg-rose-500/12 hover:bg-rose-500/20 text-rose-300 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition"
                   >
-                    <span>{f.label}</span>
-                    <span className="tabular-nums text-white/40">
-                      {numberFormat.format(f.count)}
-                    </span>
+                    <PowerOff className="w-3.5 h-3.5" />
+                    <span>تعطيل جميع النشطة</span>
                   </button>
-                );
-              })}
+                )}
+                {roomCounts.inactive > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmState({ kind: 'enable_all_rooms' })}
+                    className="min-h-10 px-3.5 rounded-xl border border-teal-500/35 bg-teal-500/12 hover:bg-teal-500/20 text-teal-300 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition"
+                  >
+                    <Power className="w-3.5 h-3.5" />
+                    <span>تفعيل المتوقفة</span>
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* Rooms List */}
@@ -2155,16 +2455,23 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                         <button
                           type="button"
                           disabled={isBusy}
-                          title={rm.isActive ? 'إيقاف الغرفة' : 'تنشيط الغرفة'}
-                          aria-label={rm.isActive ? 'إيقاف الغرفة' : 'تنشيط الغرفة'}
+                          title={rm.isActive ? 'تعطيل الغرفة' : 'تنشيط الغرفة'}
+                          aria-label={rm.isActive ? 'تعطيل الغرفة' : 'تنشيط الغرفة'}
                           onClick={() => void handleToggleRoomActive(rm)}
-                          className={`w-10 h-10 rounded-xl border flex items-center justify-center cursor-pointer transition disabled:opacity-50 ${
+                          className={`h-10 px-2.5 sm:px-3 rounded-xl border inline-flex items-center justify-center gap-1.5 text-[11px] font-extrabold cursor-pointer transition disabled:opacity-50 ${
                             rm.isActive
-                              ? 'bg-teal-500/15 border-teal-500/40 text-teal-300'
-                              : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                              ? 'bg-rose-500/12 border-rose-500/35 text-rose-300 hover:bg-rose-500/22'
+                              : 'bg-teal-500/15 border-teal-500/40 text-teal-300 hover:bg-teal-500/25'
                           }`}
                         >
-                          <Power className="w-4 h-4" />
+                          {rm.isActive ? (
+                            <PowerOff className="w-3.5 h-3.5" />
+                          ) : (
+                            <Power className="w-3.5 h-3.5" />
+                          )}
+                          <span className="hidden sm:inline">
+                            {rm.isActive ? 'تعطيل' : 'تفعيل'}
+                          </span>
                         </button>
 
                         <button
@@ -2197,7 +2504,16 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
           </section>
         )}
 
-        {/* TAB 4: AUDIT LOGS */}
+        {/* TAB 4: SECURITY & PERMISSIONS */}
+        {activeTab === 'security' && (
+          <AdminSecurityTab
+            actor={actor}
+            securityConfig={securityConfig}
+            usersById={usersById}
+          />
+        )}
+
+        {/* TAB 5: AUDIT LOGS */}
         {activeTab === 'log' && (
           <section className="space-y-4">
             {/* Search Input */}
@@ -2221,30 +2537,60 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
               )}
             </div>
 
-            {/* Filter Pills */}
-            <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar">
-              {[
-                { id: 'all' as LogFilterId, label: 'الكل' },
-                { id: 'economy' as LogFilterId, label: 'VIP والعملات' },
-                { id: 'moderation' as LogFilterId, label: 'الرتب والحظر' },
-                { id: 'content' as LogFilterId, label: 'البلاغات والغرف' },
-              ].map((f) => {
-                const selected = logFilter === f.id;
-                return (
-                  <button
-                    key={f.id}
-                    type="button"
-                    onClick={() => setLogFilter(f.id)}
-                    className={`flex min-h-10 shrink-0 items-center gap-2 rounded-full border px-4 text-xs font-semibold transition cursor-pointer ${
-                      selected
-                        ? 'border-white/35 bg-white/[0.12] text-white'
-                        : 'border-white/[0.09] bg-white/[0.025] text-white/50 hover:border-white/20 hover:text-white/80'
-                    }`}
-                  >
-                    <span>{f.label}</span>
-                  </button>
-                );
-              })}
+            {/* Filter Pills & Summary Copy */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar">
+                {[
+                  { id: 'all' as LogFilterId, label: 'الكل' },
+                  { id: 'economy' as LogFilterId, label: 'VIP والعملات' },
+                  { id: 'moderation' as LogFilterId, label: 'الرتب والحظر' },
+                  { id: 'security' as LogFilterId, label: 'الأمان والإنذارات' },
+                  { id: 'content' as LogFilterId, label: 'البلاغات والغرف' },
+                ].map((f) => {
+                  const selected = logFilter === f.id;
+                  return (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setLogFilter(f.id)}
+                      className={`flex min-h-10 shrink-0 items-center gap-2 rounded-full border px-4 text-xs font-semibold transition cursor-pointer ${
+                        selected
+                          ? f.id === 'security'
+                            ? 'border-rose-500/45 bg-rose-500/18 text-rose-200'
+                            : 'border-white/35 bg-white/[0.12] text-white'
+                          : 'border-white/[0.09] bg-white/[0.025] text-white/50 hover:border-white/20 hover:text-white/80'
+                      }`}
+                    >
+                      <span>{f.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {filteredLogs.length > 0 && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const summary = filteredLogs
+                      .slice(0, 50)
+                      .map(
+                        (lg) =>
+                          `[${formatTimeAgo(lg.createdAt)}] ${lg.action} · ${lg.targetName} — ${lg.details} (بواسطة: ${lg.actorName})`
+                      )
+                      .join('\n');
+                    try {
+                      await navigator.clipboard.writeText(summary);
+                      showToast('تم نسخ ملخص السجل إلى الحافظة.', 'success');
+                    } catch {
+                      showToast('تعذر النسخ التلقائي للسجل.', 'error');
+                    }
+                  }}
+                  className="min-h-[38px] px-3 rounded-xl border border-white/10 bg-white/[0.04] hover:bg-white/[0.09] text-xs font-bold text-white/80 inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  <Copy className="w-3.5 h-3.5 text-teal-400" />
+                  <span>نسخ ملخص السجل</span>
+                </button>
+              )}
             </div>
 
             {/* Logs List */}
@@ -2306,6 +2652,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
       {/* Member VIP & Permissions Editor Modal (Restyled in Charcoal & Luxury Black) */}
       <BottomSheetModal
         open={Boolean(editingUser)}
+        backdropBlur={false}
         onClose={() => {
           if (!confirmState) setEditingUser(null);
         }}
@@ -2597,7 +2944,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                           : 'border-white/[0.08] bg-white/[0.03] opacity-80 hover:opacity-100'
                       }`}
                     >
-                      <VipBadge level={v.level} size="sm" />
+                      <VipBadge level={v.level} size="sm" staticMode />
                     </button>
                   );
                 })}
@@ -2662,6 +3009,170 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                     </button>
                   );
                 })}
+              </div>
+            </div>
+
+            {/* Official Staff / Admin Profile Banner Control */}
+            <div className="rounded-2xl border border-amber-400/25 bg-gradient-to-b from-amber-500/[0.06] to-white/[0.02] p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 text-amber-400" />
+                  <span>البنر الإداري الرسمي على البروفايل</span>
+                </h4>
+                <span className="text-[10px] font-semibold text-white/45">
+                  يُمنح من الإدارة فقط
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedStaffBadgeId('none');
+                    setCustomStaffBadgeTitle('');
+                  }}
+                  className={`min-h-[38px] px-2.5 rounded-xl border text-[11px] font-bold transition cursor-pointer ${
+                    selectedStaffBadgeId === 'none'
+                      ? 'border-white/45 bg-white/15 text-white'
+                      : 'border-white/[0.08] bg-white/[0.03] text-white/55 hover:text-white'
+                  }`}
+                >
+                  بدون بنر
+                </button>
+                {STAFF_BADGE_CATALOG.map((preset) => {
+                  const active = selectedStaffBadgeId === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => setSelectedStaffBadgeId(preset.id)}
+                      className={`min-h-[38px] px-2.5 rounded-xl border text-[11px] font-extrabold transition cursor-pointer flex items-center justify-center gap-1.5 ${
+                        active
+                          ? 'scale-[1.02] text-white'
+                          : 'border-white/[0.08] bg-white/[0.03] text-white/70 hover:text-white'
+                      }`}
+                      style={
+                        active
+                          ? {
+                              borderColor: preset.accentHex,
+                              background: `${preset.secondaryHex}35`,
+                              boxShadow: `0 0 12px ${preset.accentHex}33`,
+                            }
+                          : undefined
+                      }
+                    >
+                      <span
+                        className="w-2.5 h-2.5 rounded-full shrink-0"
+                        style={{ backgroundColor: preset.accentHex }}
+                      />
+                      <span className="truncate">{preset.title}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {selectedStaffBadgeId !== 'none' && (() => {
+                const activePreset = STAFF_BADGE_CATALOG.find(
+                  (p) => p.id === selectedStaffBadgeId
+                );
+                return (
+                  <div className="space-y-3">
+                    <div>
+                      <label className="block text-[11px] font-bold text-white/60 mb-1">
+                        مسمى مخصص للبنر (اختياري — حتى 32 حرفاً)
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={32}
+                        value={customStaffBadgeTitle}
+                        onChange={(e) => setCustomStaffBadgeTitle(e.target.value)}
+                        placeholder={activePreset?.title || 'مثال: رئيس الرقابة العامة'}
+                        className="w-full min-h-[40px] px-3 rounded-xl bg-white/[0.04] border border-white/10 text-xs font-bold text-white focus:outline-none focus:border-amber-400"
+                      />
+                      {activePreset?.titlePresets && activePreset.titlePresets.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 mt-2">
+                          {activePreset.titlePresets.map((presetLabel) => {
+                            const isSelected = customStaffBadgeTitle.trim() === presetLabel;
+                            return (
+                              <button
+                                key={presetLabel}
+                                type="button"
+                                onClick={() => setCustomStaffBadgeTitle(presetLabel)}
+                                className={`px-2.5 py-1 rounded-lg border text-[10.5px] font-bold transition cursor-pointer ${
+                                  isSelected
+                                    ? 'border-amber-400/70 bg-amber-400/15 text-amber-200'
+                                    : 'border-white/10 bg-white/[0.04] text-white/65 hover:text-white hover:border-white/25'
+                                }`}
+                              >
+                                {presetLabel}
+                              </button>
+                            );
+                          })}
+                          {customStaffBadgeTitle && (
+                            <button
+                              type="button"
+                              onClick={() => setCustomStaffBadgeTitle('')}
+                              className="px-2.5 py-1 rounded-lg border border-white/10 bg-white/[0.02] text-[10.5px] font-bold text-white/45 hover:text-white transition cursor-pointer"
+                            >
+                              الافتراضي
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10.5px] font-bold text-white/50">
+                          معاينة حية كما سيظهر للجميع:
+                        </span>
+                        <div className="inline-flex rounded-lg border border-white/10 bg-white/[0.03] p-0.5 gap-0.5">
+                          {(
+                            [
+                              { id: 'banner', label: 'بنر كامل' },
+                              { id: 'compact', label: 'مختصر' },
+                              { id: 'pill', label: 'شارة' },
+                            ] as const
+                          ).map((mode) => (
+                            <button
+                              key={mode.id}
+                              type="button"
+                              onClick={() => setStaffPreviewVariant(mode.id)}
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-bold transition cursor-pointer ${
+                                staffPreviewVariant === mode.id
+                                  ? 'bg-amber-400/20 text-amber-200'
+                                  : 'text-white/45 hover:text-white/80'
+                              }`}
+                            >
+                              {mode.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="rounded-xl border border-white/[0.06] bg-black/30 p-3 flex items-center justify-center">
+                        <StaffProfileBanner
+                          badgeId={selectedStaffBadgeId}
+                          customTitle={customStaffBadgeTitle}
+                          variant={staffPreviewVariant}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              <div className="flex justify-end">
+                <GoldButton
+                  size="sm"
+                  disabled={busyKey === 'staffBadge' || !staffBadgeChanged}
+                  onClick={() => void handleSaveStaffBadge()}
+                >
+                  {busyKey === 'staffBadge'
+                    ? 'جاري الحفظ...'
+                    : selectedStaffBadgeId === 'none'
+                      ? 'إزالة البنر'
+                      : 'حفظ البنر الإداري'}
+                </GoldButton>
               </div>
             </div>
 
@@ -2748,10 +3259,48 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                   )}
                 </button>
               )}
+              {editingUser.id !== actor.id && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setWarningTarget({
+                      user: editingUser,
+                      initialCategory: 'other',
+                    })
+                  }
+                  className="w-full min-h-[44px] rounded-xl border border-orange-500/40 bg-orange-500/15 text-orange-200 hover:bg-orange-500/25 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition"
+                >
+                  <AlertTriangle className="w-4 h-4" />
+                  <span>إصدار إنذار متدرج للعضو</span>
+                </button>
+              )}
             </div>
           </div>
         )}
       </BottomSheetModal>
+
+      <IssueWarningSheet
+        open={Boolean(warningTarget)}
+        onClose={() => setWarningTarget(null)}
+        actor={actor}
+        target={warningTarget?.user || null}
+        autoBanStrikeLimit={securityConfig.autoBanStrikeLimit}
+        initialCategory={warningTarget?.initialCategory}
+        initialReason={warningTarget?.initialReason}
+        onIssued={(res) => {
+          if (res.autoBanned && editingUser && warningTarget?.user.id === editingUser.id) {
+            setEditingUser({ ...editingUser, isBanned: true });
+          }
+        }}
+      />
+
+      <QuickAdminControlsSheet
+        open={quickSheetOpen}
+        onClose={() => setQuickSheetOpen(false)}
+        actor={actor}
+        initialMode={quickSheetMode}
+        onChanged={() => setStatsRefreshTick((t) => t + 1)}
+      />
 
       {/* Safety Confirmation Modal for Destructive / Privileged Actions */}
       <ConfirmDialogModal
@@ -2768,4 +3317,6 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
       />
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(panel, document.body) : panel;
 };

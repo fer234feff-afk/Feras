@@ -64,6 +64,7 @@ import {
   MenuListItem,
   PublicIdBadge,
   SecondaryButton,
+  StaffProfileBanner,
   VipBadge,
   VipUsername,
   useToast,
@@ -398,27 +399,35 @@ export const MeView: React.FC<{
   );
 
   return (
-    <div className="relative pb-28 lg:pb-10 min-h-screen bg-[#07070A]">
-      <div className="pointer-events-none absolute top-0 left-0 right-0 h-60 bg-[radial-gradient(ellipse_at_top_right,rgba(45,212,191,0.11),transparent_65%)]" />
+    <div className="relative pb-28 lg:pb-10 min-h-screen bg-[#F5F3EE] dark:bg-[#07070A]">
+      <div className="pointer-events-none absolute top-0 left-0 right-0 h-72 bg-[radial-gradient(ellipse_at_top_right,rgba(20,184,166,0.12),transparent_62%),radial-gradient(ellipse_at_top_left,rgba(245,184,46,0.1),transparent_58%)] dark:bg-[radial-gradient(ellipse_at_top_right,rgba(45,212,191,0.13),transparent_62%),radial-gradient(ellipse_at_top_left,rgba(245,184,46,0.09),transparent_58%)]" />
 
       <div className="relative z-10 max-w-6xl mx-auto px-3.5 md:px-6 pt-[max(1rem,env(safe-area-inset-top))] space-y-4">
         <div className="lg:grid lg:grid-cols-12 lg:gap-6 lg:items-start space-y-4 lg:space-y-0">
           {/* Right / Hero Column */}
           <div className="lg:col-span-5 lg:sticky lg:top-5 space-y-3.5">
             {/* Identity & VIP Progress Card */}
-            <section className="relative overflow-hidden rounded-3xl lux-surface-elevated p-4 sm:p-5 space-y-4">
+            <section className="relative overflow-hidden rounded-3xl lux-profile-hero-card p-4 sm:p-5 space-y-4">
               <span
                 aria-hidden="true"
-                className="pointer-events-none absolute top-0 left-8 right-8 h-px bg-gradient-to-r from-transparent via-[#F5B82E]/35 to-transparent"
+                className="pointer-events-none absolute top-0 left-6 right-6 h-px bg-gradient-to-r from-transparent via-[#F5B82E]/50 to-transparent"
+              />
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute -top-14 -right-12 w-36 h-36 rounded-full bg-[#2DD4BF]/[0.08] blur-2xl"
               />
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-center gap-3.5 min-w-0">
                   <button
                     type="button"
                     onClick={() => (onOpenUserProfile ? onOpenUserProfile(profile.id) : setEditOpen(true))}
-                    className="relative shrink-0 cursor-pointer group"
+                    className="relative shrink-0 cursor-pointer group rounded-full transition-transform duration-200 hover:scale-[1.03] active:scale-[0.98]"
                     aria-label="عرض الصفحة الشخصية"
                   >
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute -inset-1 rounded-full bg-gradient-to-br from-[#F5B82E]/25 via-transparent to-[#2DD4BF]/25 opacity-60 group-hover:opacity-100 blur-sm transition-opacity"
+                    />
                     <GoldAvatar
                       url={profile.avatarUrl}
                       name={profile.displayName}
@@ -440,12 +449,23 @@ export const MeView: React.FC<{
                         styleId={profile.publicIdStyle}
                         size="sm"
                         showCopy
+                        bare
                         onClick={() => void copyId()}
                       />
                     </div>
 
+                    {profile.staffBadgeId && profile.staffBadgeId !== 'none' && (
+                      <div className="pt-0.5">
+                        <StaffProfileBanner
+                          badgeId={profile.staffBadgeId}
+                          customTitle={profile.staffBadgeTitle}
+                          variant="compact"
+                        />
+                      </div>
+                    )}
+
                     {profile.bio && (
-                      <p className="text-xs text-[#9A9AA6] line-clamp-2 leading-relaxed">
+                      <p className="text-xs text-[#5C6070] dark:text-[#9A9AA6] line-clamp-2 leading-relaxed">
                         {profile.bio}
                       </p>
                     )}
@@ -456,7 +476,7 @@ export const MeView: React.FC<{
                   type="button"
                   onClick={() => setEditOpen(true)}
                   aria-label="تعديل الملف الشخصي"
-                  className="min-w-[44px] min-h-[44px] px-3 rounded-2xl bg-[#1F1F26] border border-white/[0.08] hover:border-[#2DD4BF]/50 text-[#2DD4BF] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+                  className="min-w-[44px] min-h-[44px] px-3 rounded-2xl bg-gradient-to-b from-white to-[#F2EFE8] dark:from-[rgba(39,39,48,0.92)] dark:to-[rgba(24,24,30,0.95)] border border-black/[0.09] dark:border-white/[0.1] hover:border-[#0D9488]/50 dark:hover:border-[#2DD4BF]/50 text-[#0F766E] dark:text-[#2DD4BF] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 shadow-[0_4px_12px_rgba(20,20,30,0.06)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.09),0_6px_16px_rgba(0,0,0,0.3)] active:scale-[0.97] transition-all"
                 >
                   <Edit3 className="w-4 h-4" />
                   <span className="hidden sm:inline">تعديل</span>
@@ -467,42 +487,42 @@ export const MeView: React.FC<{
               <button
                 type="button"
                 onClick={() => setVipOpen(true)}
-                className="w-full rounded-2xl bg-[#111116] border border-white/[0.06] hover:border-[#F5B82E]/40 p-3 text-right space-y-2 transition-colors cursor-pointer"
+                className="w-full rounded-2xl bg-[#F4F1EA]/90 dark:bg-[linear-gradient(180deg,rgba(20,20,26,0.9),rgba(13,13,18,0.96))] border border-black/[0.07] dark:border-white/[0.08] hover:border-[#D97706]/45 dark:hover:border-[#F5B82E]/45 p-3 text-right space-y-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.7)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] active:scale-[0.99] transition-all cursor-pointer"
               >
                 <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className="font-extrabold text-[#F5B82E] inline-flex items-center gap-1.5">
+                  <span className="font-extrabold text-[#B47709] dark:text-[#F5B82E] inline-flex items-center gap-1.5">
                     <Crown className="w-3.5 h-3.5" />
                     <span>{vip === 0 ? 'VIP 0' : `VIP ${vip}`}</span>
                   </span>
-                  <span className="text-[#9A9AA6] tabular-nums">
+                  <span className="text-[#5C6070] dark:text-[#A8A8B6] tabular-nums">
                     {nextVip
                       ? `متبقي ${formatNum(nextVip.totalPoints - points)} نقطة لـ V${nextVip.level}`
                       : 'المستوى الأعلى مكتمل'}
                   </span>
                 </div>
-                <div className="w-full h-1.5 rounded-full bg-white/[0.06] overflow-hidden">
+                <div className="w-full h-1.5 rounded-full bg-black/[0.08] dark:bg-white/[0.07] overflow-hidden">
                   <div
-                    className="h-full rounded-full bg-gradient-to-l from-[#F5B82E] to-[#2DD4BF] transition-all duration-300"
+                    className="h-full rounded-full bg-gradient-to-l from-[#F5B82E] via-[#F7CE68] to-[#2DD4BF] shadow-[0_0_10px_rgba(245,184,46,0.35)] transition-all duration-300"
                     style={{ width: `${vipProgressPct}%` }}
                   />
                 </div>
               </button>
 
               {/* Wallet Quick Strip */}
-              <div className="flex items-center justify-between gap-3 pt-1 border-t border-white/[0.06]">
+              <div className="flex items-center justify-between gap-3 pt-2 border-t border-black/[0.07] dark:border-white/[0.07]">
                 <button
                   type="button"
                   onClick={() => setWalletOpen(true)}
-                  className="flex items-center gap-2.5 text-right cursor-pointer min-w-0"
+                  className="flex items-center gap-2.5 text-right cursor-pointer min-w-0 group"
                 >
-                  <span className="w-10 h-10 rounded-xl bg-[#F5B82E]/12 text-[#F5B82E] flex items-center justify-center shrink-0">
+                  <span className="w-10 h-10 rounded-xl bg-[#F5B82E]/16 dark:bg-[#F5B82E]/14 border border-[#D97706]/25 dark:border-[#F5B82E]/25 text-[#B47709] dark:text-[#F5B82E] flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
                     <Coins className="w-5 h-5" />
                   </span>
                   <div className="min-w-0">
-                    <p className="font-display text-lg font-black text-white tabular-nums leading-tight">
+                    <p className="font-display text-lg font-black text-[#15161D] dark:text-white tabular-nums leading-tight">
                       {formatNum(wallet?.balance ?? 0)}
                     </p>
-                    <p className="text-[11px] text-[#8E8E9B] truncate">
+                    <p className="text-[11px] text-[#5C6070] dark:text-[#9A9AA8] truncate">
                       {activeSubPlan
                         ? `اشتراك ${activeSubPlan.name} نشط`
                         : 'الرصيد المتاح · اضغط للشحن'}
@@ -519,24 +539,24 @@ export const MeView: React.FC<{
             <button
               type="button"
               onClick={() => setClubsOpen(true)}
-              className="w-full rounded-2xl bg-[#16161B] border border-white/[0.07] hover:border-[#2DD4BF]/40 px-4 py-3.5 flex items-center justify-between gap-3 transition-colors cursor-pointer"
+              className="group w-full rounded-2xl lux-surface lux-card-interactive hover:border-[#0D9488]/40 dark:hover:border-[#2DD4BF]/40 px-4 py-3.5 flex items-center justify-between gap-3 cursor-pointer"
             >
               <div className="flex items-center gap-3 min-w-0">
-                <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-[#F5B82E] to-[#D97706] flex items-center justify-center text-black font-black text-xs shrink-0">
+                <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-[#F5B82E] via-[#E5A01D] to-[#C26A06] flex items-center justify-center text-black font-black text-xs shrink-0 shadow-[inset_0_1px_0_rgba(255,255,255,0.45),0_6px_16px_rgba(245,184,46,0.22)]">
                   {featuredClub?.tag || 'KSA'}
                 </div>
                 <div className="text-right min-w-0">
-                  <p className="font-extrabold text-sm text-white truncate">
+                  <p className="font-extrabold text-sm text-[#15161D] dark:text-white truncate">
                     {featuredClub?.name || 'قبيلة ونادي FFF KSA'}
                   </p>
-                  <p className="text-xs text-[#8E8E9B] truncate mt-0.5 tabular-nums">
+                  <p className="text-xs text-[#5C6070] dark:text-[#9A9AA8] truncate mt-0.5 tabular-nums">
                     {featuredClub
                       ? `رتبة R4 · ${featuredClub.memberCount} عضو`
                       : 'انضم لنادي أو أنشئ قبيلتك الخاصة'}
                   </p>
                 </div>
               </div>
-              <ChevronLeft className="w-5 h-5 text-[#7C7C88] shrink-0" />
+              <ChevronLeft className="w-5 h-5 text-[#8C90A0] group-hover:text-[#0D9488] dark:text-[#7C7C88] dark:group-hover:text-[#2DD4BF] group-hover:-translate-x-0.5 transition-all shrink-0" />
             </button>
 
             {/* Compact Quick Shortcuts: Daily Rewards + Leaderboard */}
@@ -544,17 +564,17 @@ export const MeView: React.FC<{
               <button
                 type="button"
                 onClick={() => setCheckInOpen(true)}
-                className="min-h-[54px] rounded-2xl bg-[#16161B] border border-white/[0.07] hover:border-[#F5B82E]/45 px-3.5 py-2.5 flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                className="group min-h-[54px] rounded-2xl lux-surface lux-card-interactive hover:border-[#D97706]/45 dark:hover:border-[#F5B82E]/45 px-3.5 py-2.5 flex items-center justify-between gap-2 cursor-pointer"
               >
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <span className="w-9 h-9 rounded-xl bg-[#F5B82E]/12 text-[#F5B82E] flex items-center justify-center shrink-0">
+                  <span className="w-9 h-9 rounded-xl bg-[#F5B82E]/16 dark:bg-[#F5B82E]/14 border border-[#D97706]/22 dark:border-[#F5B82E]/22 text-[#B47709] dark:text-[#F5B82E] flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
                     <Gift className="w-4 h-4" />
                   </span>
                   <div className="text-right min-w-0">
-                    <span className="text-xs font-extrabold text-white block truncate">
+                    <span className="text-xs font-extrabold text-[#15161D] dark:text-white block truncate">
                       المكافآت
                     </span>
-                    <span className="text-[11px] font-bold text-[#2DD4BF]">الحضور اليومي</span>
+                    <span className="text-[11px] font-bold text-[#0F766E] dark:text-[#2DD4BF]">الحضور اليومي</span>
                   </div>
                 </div>
               </button>
@@ -562,20 +582,20 @@ export const MeView: React.FC<{
               <button
                 type="button"
                 onClick={() => setLeaderboardOpen(true)}
-                className="min-h-[54px] rounded-2xl bg-[#16161B] border border-white/[0.07] hover:border-[#2DD4BF]/45 px-3.5 py-2.5 flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                className="group min-h-[54px] rounded-2xl lux-surface lux-card-interactive hover:border-[#0D9488]/45 dark:hover:border-[#2DD4BF]/45 px-3.5 py-2.5 flex items-center justify-between gap-2 cursor-pointer"
               >
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <span className="w-9 h-9 rounded-xl bg-[#2DD4BF]/12 text-[#2DD4BF] flex items-center justify-center shrink-0">
+                  <span className="w-9 h-9 rounded-xl bg-[#0D9488]/12 dark:bg-[#2DD4BF]/14 border border-[#0D9488]/20 dark:border-[#2DD4BF]/22 text-[#0D9488] dark:text-[#2DD4BF] flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
                     <Trophy className="w-4 h-4" />
                   </span>
                   <div className="text-right min-w-0">
-                    <span className="text-xs font-extrabold text-white block truncate">
+                    <span className="text-xs font-extrabold text-[#15161D] dark:text-white block truncate">
                       المتصدرون
                     </span>
-                    <span className="text-[11px] text-[#8E8E9B]">أعلى الترتيب</span>
+                    <span className="text-[11px] text-[#5C6070] dark:text-[#9A9AA8]">أعلى الترتيب</span>
                   </div>
                 </div>
-                <ChevronLeft className="w-4 h-4 text-[#7C7C88] shrink-0" />
+                <ChevronLeft className="w-4 h-4 text-[#8C90A0] group-hover:text-[#0D9488] dark:text-[#7C7C88] dark:group-hover:text-[#2DD4BF] group-hover:-translate-x-0.5 transition-all shrink-0" />
               </button>
             </div>
           </div>
@@ -739,7 +759,7 @@ export const MeView: React.FC<{
                 iconClass="text-[#9A9AA6]"
                 iconBgClass="bg-white/[0.06]"
                 title="الإعدادات"
-                subtitle="الخصوصية، التنبيهات، وأدوات الشبكة"
+                subtitle="المظهر، الخصوصية، التنبيهات، وأدوات الشبكة"
                 onClick={() => setSettingsOpen(true)}
               />
               <PWAInstallButton variant="menuItem" />
@@ -773,6 +793,7 @@ export const MeView: React.FC<{
         onOpenSubscription={() => setSubOpen(true)}
         onOpenLegal={(k) => setLegalModal(k)}
         onOpenVip={() => setVipOpen(true)}
+        onOpenStore={() => setStoreModal('store')}
       />
       <SubscriptionModal
         open={subOpen}
@@ -872,6 +893,7 @@ export const MeView: React.FC<{
         onSubmitSearch={handleSearchNewFriends}
         searching={searchingFriends}
         results={searchResults}
+        onOpenUserProfile={onOpenUserProfile}
       />
 
       <InviteShareSheet

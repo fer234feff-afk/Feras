@@ -257,7 +257,7 @@ const RelationCrestBadge = React.memo<{
   const gradSheen = `crest_sheen_${uid}`;
 
   return (
-    <div className="relative inline-flex items-center gap-2 rounded-2xl bg-[#161722]/90 border border-white/[0.12] px-3 py-1.5 shadow-[0_6px_20px_rgba(0,0,0,0.35)]">
+    <div className="relative inline-flex items-center gap-2 rounded-2xl bg-white/95 dark:bg-[#161722]/90 border border-black/[0.1] dark:border-white/[0.12] px-3 py-1.5 shadow-[0_6px_20px_rgba(15,23,42,0.08)] dark:shadow-[0_6px_20px_rgba(0,0,0,0.35)]">
       {/* Ambient particles for high tiers */}
       {tier >= 3 && !reducedMotion && (
         <span className="pointer-events-none absolute -inset-1.5" aria-hidden="true">
@@ -352,10 +352,10 @@ const RelationCrestBadge = React.memo<{
         </svg>
       </div>
 
-      <div className="flex items-center gap-1.5 text-xs font-black text-white">
+      <div className="flex items-center gap-1.5 text-xs font-black text-[#15161D] dark:text-white">
         <span>{label}</span>
-        <span className="text-white/30">·</span>
-        <span className="tabular-nums text-[#FDE68A]">L{level}</span>
+        <span className="text-black/25 dark:text-white/30">·</span>
+        <span className="tabular-nums text-[#B47709] dark:text-[#FDE68A]">L{level}</span>
       </div>
 
       {/* Rank/Grade mini pill (e.g. B+) */}
@@ -462,24 +462,24 @@ const MilestoneTimeline = React.memo<{
     <div className="relative pr-5 space-y-3">
       {/* Vertical timeline spine */}
       <div
-        className="pointer-events-none absolute right-2 top-3 bottom-3 w-px bg-gradient-to-b from-white/25 via-white/15 to-white/5"
+        className="pointer-events-none absolute right-2 top-3 bottom-3 w-px bg-gradient-to-b from-black/20 via-black/10 to-black/5 dark:from-white/25 dark:via-white/15 dark:to-white/5"
         aria-hidden="true"
       />
 
       {/* Start Date Node */}
       <div className="relative flex items-start gap-3">
         <span
-          className="absolute -right-[17px] top-2.5 w-3 h-3 rounded-full border-2 border-[#16161B]"
+          className="absolute -right-[17px] top-2.5 w-3 h-3 rounded-full border-2 border-white dark:border-[#16161B]"
           style={{
             backgroundColor: hasStarted ? accentHex : '#52525E',
             boxShadow: hasStarted ? `0 0 10px ${accentHex}` : undefined,
           }}
           aria-hidden="true"
         />
-        <div className="flex-1 rounded-2xl px-3.5 py-2.5 bg-[#1D1D26] border border-white/[0.08] flex items-center justify-between gap-2">
+        <div className="flex-1 rounded-2xl px-3.5 py-2.5 bg-white dark:bg-[#1D1D26] border border-black/[0.08] dark:border-white/[0.08] flex items-center justify-between gap-2 shadow-sm dark:shadow-none">
           <div className="min-w-0">
-            <p className="text-xs font-extrabold text-white">بداية العلاقة</p>
-            <p className="text-[11px] text-[#9A9AA6] mt-0.5">{startDateText}</p>
+            <p className="text-xs font-extrabold text-[#15161D] dark:text-white">بداية العلاقة</p>
+            <p className="text-[11px] text-[#5C6070] dark:text-[#9A9AA6] mt-0.5">{startDateText}</p>
           </div>
           <Calendar className="w-4 h-4 shrink-0" style={{ color: accentHex }} />
         </div>
@@ -493,13 +493,13 @@ const MilestoneTimeline = React.memo<{
           <div
             key={m.level}
             className={`relative flex items-start gap-3 transition-opacity ${
-              unlocked ? 'opacity-100' : 'opacity-55'
+              unlocked ? 'opacity-100' : 'opacity-60'
             }`}
           >
             <span
-              className="absolute -right-[17px] top-3 w-3 h-3 rounded-full border-2 border-[#16161B] flex items-center justify-center"
+              className="absolute -right-[17px] top-3 w-3 h-3 rounded-full border-2 border-white dark:border-[#16161B] flex items-center justify-center"
               style={{
-                backgroundColor: unlocked ? (claimed ? '#2DD4BF' : '#F5B82E') : '#2C2C38',
+                backgroundColor: unlocked ? (claimed ? '#2DD4BF' : '#F5B82E') : '#7A7F90',
                 boxShadow: unlocked ? `0 0 10px ${claimed ? '#2DD4BF' : '#F5B82E'}80` : undefined,
               }}
               aria-hidden="true"
@@ -507,19 +507,19 @@ const MilestoneTimeline = React.memo<{
             <div
               className={`flex-1 rounded-2xl px-3.5 py-2.5 border flex items-center justify-between gap-2 ${
                 unlocked
-                  ? 'bg-[#1D1D25] border-[#F5B82E]/30'
-                  : 'bg-[#121217] border-white/[0.05]'
+                  ? 'bg-[#FFF9EB] dark:bg-[#1D1D25] border-[#B47709]/30 dark:border-[#F5B82E]/30'
+                  : 'bg-[#F3F1EC] dark:bg-[#121217] border-black/[0.06] dark:border-white/[0.05]'
               }`}
             >
               <div className="min-w-0">
-                <p className="text-xs font-extrabold text-white flex items-center gap-1.5">
-                  <span className="text-[#F5B82E] tabular-nums">L{m.level}</span>
+                <p className="text-xs font-extrabold text-[#15161D] dark:text-white flex items-center gap-1.5">
+                  <span className="text-[#B47709] dark:text-[#F5B82E] tabular-nums">L{m.level}</span>
                   <span>· {m.title}</span>
                 </p>
-                <p className="text-[11px] text-[#9A9AA6] truncate">{m.perk}</p>
+                <p className="text-[11px] text-[#5C6070] dark:text-[#9A9AA6] truncate">{m.perk}</p>
               </div>
               {claimed ? (
-                <span className="min-h-[36px] px-2.5 py-1 rounded-xl bg-[#2DD4BF]/15 text-[#2DD4BF] text-[11px] font-black inline-flex items-center gap-1 shrink-0">
+                <span className="min-h-[36px] px-2.5 py-1 rounded-xl bg-[#0D9488]/12 dark:bg-[#2DD4BF]/15 text-[#0F766E] dark:text-[#2DD4BF] text-[11px] font-black inline-flex items-center gap-1 shrink-0">
                   <Check className="w-3.5 h-3.5" />
                   <span>مستلمة</span>
                 </span>
@@ -536,7 +536,7 @@ const MilestoneTimeline = React.memo<{
                   </span>
                 </button>
               ) : (
-                <span className="px-2.5 py-1 rounded-xl bg-white/[0.05] text-[#7C7C88] text-[11px] font-bold inline-flex items-center gap-1 shrink-0">
+                <span className="px-2.5 py-1 rounded-xl bg-black/[0.05] dark:bg-white/[0.05] text-[#6B7080] dark:text-[#7C7C88] text-[11px] font-bold inline-flex items-center gap-1 shrink-0">
                   <Lock className="w-3 h-3" />
                   <span>مغلق</span>
                 </span>
@@ -629,27 +629,34 @@ export const RelationDetailModal: React.FC<{
     setDraftKeepsakeId(relationship.keepsakeId || STARTER_KEEPSAKE_ID);
     prevLevelRef.current = relationLevelProgress(relationship.interactionPoints).level;
 
-    const unsub = onSnapshot(doc(db, 'relationships', relationship.id), (snap) => {
-      setLoadingSync(false);
-      if (!snap.exists()) {
-        onClose();
-        return;
-      }
-      const next = { ...(snap.data() as Omit<Relationship, 'id'>), id: snap.id };
-      const nextLvl = relationLevelProgress(next.interactionPoints).level;
-      if (prevLevelRef.current !== null && nextLvl > prevLevelRef.current) {
-        setCelebrationLevel(nextLvl);
-        if (!reducedMotion && typeof navigator !== 'undefined' && navigator.vibrate) {
-          try {
-            navigator.vibrate([30, 40, 30]);
-          } catch {
-            // ignore unsupported vibration
+    const unsub = onSnapshot(
+      doc(db, 'relationships', relationship.id),
+      (snap) => {
+        setLoadingSync(false);
+        if (!snap.exists()) {
+          onClose();
+          return;
+        }
+        const next = { ...(snap.data() as Omit<Relationship, 'id'>), id: snap.id };
+        const nextLvl = relationLevelProgress(next.interactionPoints).level;
+        if (prevLevelRef.current !== null && nextLvl > prevLevelRef.current) {
+          setCelebrationLevel(nextLvl);
+          if (!reducedMotion && typeof navigator !== 'undefined' && navigator.vibrate) {
+            try {
+              navigator.vibrate([30, 40, 30]);
+            } catch {
+              // ignore unsupported vibration
+            }
           }
         }
+        prevLevelRef.current = nextLvl;
+        setLiveRel(next);
+      },
+      () => {
+        setLoadingSync(false);
+        showToast('تعذر تحميل تفاصيل العلاقة.', 'error');
       }
-      prevLevelRef.current = nextLvl;
-      setLiveRel(next);
-    });
+    );
     return unsub;
   }, [relationship?.id]);
 
@@ -660,17 +667,26 @@ export const RelationDetailModal: React.FC<{
     return () => window.clearTimeout(t);
   }, [celebrationLevel]);
 
-  // Listen to user's owned keepsakes for upgrading/switching
+  // Listen to user's owned keepsakes for upgrading/switching (participants only)
   useEffect(() => {
-    if (!relationship) return;
+    if (!relationship || !Array.isArray(relationship.users) || !relationship.users.includes(me.id)) {
+      setOwnedKeepsakes([]);
+      return;
+    }
     const q = query(collection(db, 'userInventory'), where('userId', '==', me.id), limit(60));
-    const unsub = onSnapshot(q, (snap) => {
-      setOwnedKeepsakes(
-        snap.docs
-          .map((d) => ({ ...(d.data() as Omit<InventoryItem, 'id'>), id: d.id }))
-          .filter((i) => i.category === 'keepsake')
-      );
-    });
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        setOwnedKeepsakes(
+          snap.docs
+            .map((d) => ({ ...(d.data() as Omit<InventoryItem, 'id'>), id: d.id }))
+            .filter((i) => i.category === 'keepsake')
+        );
+      },
+      () => {
+        setOwnedKeepsakes([]);
+      }
+    );
     return unsub;
   }, [relationship?.id, me.id]);
 
@@ -698,12 +714,69 @@ export const RelationDetailModal: React.FC<{
 
   if (!liveRel) return null;
 
+  const isParticipant =
+    Array.isArray(liveRel.users) && liveRel.users.includes(me.id);
   const isRequester = liveRel.requesterId === me.id;
   const partnerId = isRequester ? liveRel.addresseeId : liveRel.requesterId;
   const partnerName =
-    partnerProfile?.displayName || (isRequester ? liveRel.addresseeName : liveRel.requesterName);
+    (partnerProfile && partnerProfile.id === partnerId ? partnerProfile.displayName : '') ||
+    (isRequester ? liveRel.addresseeName : liveRel.requesterName) ||
+    'عضو';
   const partnerAvatar =
-    partnerProfile?.avatarUrl ?? (isRequester ? liveRel.addresseeAvatar : liveRel.requesterAvatar);
+    (partnerProfile && partnerProfile.id === partnerId ? partnerProfile.avatarUrl : undefined) ??
+    (isRequester ? liveRel.addresseeAvatar : liveRel.requesterAvatar) ??
+    '';
+
+  const leftUser = isParticipant
+    ? { id: me.id, name: me.displayName, avatar: me.avatarUrl, frameId: me.activeFrameId }
+    : {
+        id: liveRel.requesterId,
+        name:
+          (partnerProfile && partnerProfile.id === liveRel.requesterId
+            ? partnerProfile.displayName
+            : '') ||
+          liveRel.requesterName ||
+          'عضو',
+        avatar:
+          (partnerProfile && partnerProfile.id === liveRel.requesterId
+            ? partnerProfile.avatarUrl
+            : undefined) ??
+          liveRel.requesterAvatar ??
+          '',
+        frameId:
+          partnerProfile && partnerProfile.id === liveRel.requesterId
+            ? partnerProfile.activeFrameId
+            : undefined,
+      };
+  const rightUser = isParticipant
+    ? {
+        id: partnerId,
+        name: partnerName,
+        avatar: partnerAvatar,
+        frameId:
+          partnerProfile && partnerProfile.id === partnerId
+            ? partnerProfile.activeFrameId
+            : undefined,
+      }
+    : {
+        id: liveRel.addresseeId,
+        name:
+          (partnerProfile && partnerProfile.id === liveRel.addresseeId
+            ? partnerProfile.displayName
+            : '') ||
+          liveRel.addresseeName ||
+          'عضو',
+        avatar:
+          (partnerProfile && partnerProfile.id === liveRel.addresseeId
+            ? partnerProfile.avatarUrl
+            : undefined) ??
+          liveRel.addresseeAvatar ??
+          '',
+        frameId:
+          partnerProfile && partnerProfile.id === liveRel.addresseeId
+            ? partnerProfile.activeFrameId
+            : undefined,
+      };
 
   const spec = relationTypeSpec(liveRel.relationType);
   const ks = getKeepsakeById(liveRel.keepsakeId);
@@ -847,9 +920,9 @@ export const RelationDetailModal: React.FC<{
       ctx.fillText(`${spec.label} · ${ks.grade}`, 450, 193);
 
       // Partner avatars
-      const [imgMe, imgPartner] = await Promise.all([
-        loadImageSafe(me.avatarUrl),
-        loadImageSafe(partnerAvatar),
+      const [imgLeft, imgRight] = await Promise.all([
+        loadImageSafe(leftUser.avatar),
+        loadImageSafe(rightUser.avatar),
       ]);
 
       const drawAvatarCircle = (
@@ -882,8 +955,8 @@ export const RelationDetailModal: React.FC<{
         ctx.restore();
       };
 
-      drawAvatarCircle(imgMe, me.displayName, 265, 370, 88);
-      drawAvatarCircle(imgPartner, partnerName, 635, 370, 88);
+      drawAvatarCircle(imgLeft, leftUser.name, 265, 370, 88);
+      drawAvatarCircle(imgRight, rightUser.name, 635, 370, 88);
 
       // Connecting beam line between avatars
       const lineGrad = ctx.createLinearGradient(365, 370, 535, 370);
@@ -901,8 +974,8 @@ export const RelationDetailModal: React.FC<{
       ctx.fillStyle = '#FFFFFF';
       ctx.font = 'bold 30px Alexandria, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText(me.displayName.slice(0, 16), 265, 515);
-      ctx.fillText(partnerName.slice(0, 16), 635, 515);
+      ctx.fillText(leftUser.name.slice(0, 16), 265, 515);
+      ctx.fillText(rightUser.name.slice(0, 16), 635, 515);
 
       // Level & Keepsake Info Box
       drawRoundedRect(ctx, 94, 585, 712, 260, 32);
@@ -941,7 +1014,9 @@ export const RelationDetailModal: React.FC<{
       if (nav.share && nav.canShare && nav.canShare({ files: [file] })) {
         await nav.share({
           files: [file],
-          title: `علاقتي مع ${partnerName} · المستوى ${prog.level}`,
+          title: isParticipant
+            ? `علاقتي مع ${partnerName} · المستوى ${prog.level}`
+            : `علاقة ${leftUser.name} و${rightUser.name} · المستوى ${prog.level}`,
           text: `${spec.label} (${ks.name}) — منذ ${daysCount} يوم`,
         });
       } else {
@@ -996,7 +1071,7 @@ export const RelationDetailModal: React.FC<{
 
           {/* 1 & 2. Dual Partner Hero + Level Theme + Crest SVG + Keepsake Showcase */}
           <div
-            className="relative overflow-hidden rounded-3xl bg-[#111218] border p-4 sm:p-5 text-center space-y-3"
+            className="relative overflow-hidden rounded-3xl bg-white dark:bg-[#111218] border p-4 sm:p-5 text-center space-y-3"
             style={{
               borderColor: `${theme.accentHex}38`,
               boxShadow: `0 10px ${theme.levelTier.glowRadius}px ${theme.accentHex}1A`,
@@ -1031,33 +1106,72 @@ export const RelationDetailModal: React.FC<{
 
             {/* Dual Avatars linked with live beam + animated rings for high levels */}
             <div className="relative z-10 flex items-center justify-center gap-1 sm:gap-2 pt-1">
-              <div className="flex flex-col items-center gap-1.5 w-24 min-w-0">
-                <div className="relative p-1 rounded-full">
-                  {theme.levelTier.animatedFrame && (
-                    <span
-                      aria-hidden="true"
-                      className={`pointer-events-none absolute inset-0 rounded-full p-[2px] ${
-                        !reducedMotion ? 'animate-[vipOrbitSpin_12s_linear_infinite]' : ''
-                      }`}
-                      style={{
-                        background: theme.levelTier.ringGradient,
-                        WebkitMask: 'linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0)',
-                        WebkitMaskComposite: 'xor',
-                        maskComposite: 'exclude',
-                      }}
+              {!isParticipant && onOpenUserProfile ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (leftUser.id) {
+                      onClose();
+                      onOpenUserProfile(leftUser.id);
+                    }
+                  }}
+                  className="flex flex-col items-center gap-1.5 w-24 min-w-0 min-h-[44px] cursor-pointer group"
+                >
+                  <div className="relative p-1 rounded-full">
+                    {theme.levelTier.animatedFrame && (
+                      <span
+                        aria-hidden="true"
+                        className={`pointer-events-none absolute inset-0 rounded-full p-[2px] ${
+                          !reducedMotion ? 'animate-[vipOrbitSpin_12s_linear_infinite]' : ''
+                        }`}
+                        style={{
+                          background: theme.levelTier.ringGradient,
+                          WebkitMask: 'linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0)',
+                          WebkitMaskComposite: 'xor',
+                          maskComposite: 'exclude',
+                        }}
+                      />
+                    )}
+                    <GoldAvatar
+                      url={leftUser.avatar}
+                      name={leftUser.name}
+                      size="lg"
+                      frameId={leftUser.frameId}
                     />
-                  )}
-                  <GoldAvatar
-                    url={me.avatarUrl}
-                    name={me.displayName}
-                    size="lg"
-                    frameId={me.activeFrameId}
-                  />
+                  </div>
+                  <span className="text-xs font-extrabold text-[#15161D] dark:text-white group-hover:text-[#0D9488] dark:group-hover:text-[#2DD4BF] truncate max-w-full transition-colors">
+                    {leftUser.name}
+                  </span>
+                </button>
+              ) : (
+                <div className="flex flex-col items-center gap-1.5 w-24 min-w-0">
+                  <div className="relative p-1 rounded-full">
+                    {theme.levelTier.animatedFrame && (
+                      <span
+                        aria-hidden="true"
+                        className={`pointer-events-none absolute inset-0 rounded-full p-[2px] ${
+                          !reducedMotion ? 'animate-[vipOrbitSpin_12s_linear_infinite]' : ''
+                        }`}
+                        style={{
+                          background: theme.levelTier.ringGradient,
+                          WebkitMask: 'linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0)',
+                          WebkitMaskComposite: 'xor',
+                          maskComposite: 'exclude',
+                        }}
+                      />
+                    )}
+                    <GoldAvatar
+                      url={leftUser.avatar}
+                      name={leftUser.name}
+                      size="lg"
+                      frameId={leftUser.frameId}
+                    />
+                  </div>
+                  <span className="text-xs font-extrabold text-[#15161D] dark:text-white truncate max-w-full">
+                    {leftUser.name}
+                  </span>
                 </div>
-                <span className="text-xs font-extrabold text-white truncate max-w-full">
-                  {me.displayName}
-                </span>
-              </div>
+              )}
 
               <div className="flex flex-col items-center justify-center -mt-4">
                 <SeatRelationBeam relationType={liveRel.relationType} />
@@ -1066,9 +1180,9 @@ export const RelationDetailModal: React.FC<{
               <button
                 type="button"
                 onClick={() => {
-                  if (onOpenUserProfile) {
+                  if (onOpenUserProfile && rightUser.id) {
                     onClose();
-                    onOpenUserProfile(partnerId);
+                    onOpenUserProfile(rightUser.id);
                   }
                 }}
                 className="flex flex-col items-center gap-1.5 w-24 min-w-0 min-h-[44px] cursor-pointer group"
@@ -1089,14 +1203,14 @@ export const RelationDetailModal: React.FC<{
                     />
                   )}
                   <GoldAvatar
-                    url={partnerAvatar}
-                    name={partnerName}
+                    url={rightUser.avatar}
+                    name={rightUser.name}
                     size="lg"
-                    frameId={partnerProfile?.activeFrameId}
+                    frameId={rightUser.frameId}
                   />
                 </div>
-                <span className="text-xs font-extrabold text-white group-hover:text-[#2DD4BF] truncate max-w-full transition-colors">
-                  {partnerName}
+                <span className="text-xs font-extrabold text-[#15161D] dark:text-white group-hover:text-[#0D9488] dark:group-hover:text-[#2DD4BF] truncate max-w-full transition-colors">
+                  {rightUser.name}
                 </span>
               </button>
             </div>
@@ -1104,40 +1218,40 @@ export const RelationDetailModal: React.FC<{
             {/* Active Keepsake Centerpiece */}
             <div className="relative z-10 pt-1 flex flex-col items-center gap-1.5">
               <KeepsakeArtwork keepsake={ks} level={prog.level} size="lg" />
-              <p className="text-xs font-extrabold text-[#F5DE9A]">
-                {ks.name} · <span className="text-[#9A9AA6]">{ks.grade}</span>
+              <p className="text-xs font-extrabold text-[#92580A] dark:text-[#F5DE9A]">
+                {ks.name} · <span className="text-[#5C6070] dark:text-[#9A9AA6]">{ks.grade}</span>
               </p>
-              <p className="text-[11px] text-[#8E8E9B]">{theme.levelTier.tierName}</p>
+              <p className="text-[11px] text-[#5C6070] dark:text-[#8E8E9B]">{theme.levelTier.tierName}</p>
             </div>
 
             {/* 5. Anniversary Countdown Strip (Only if startedAtMs is valid) */}
             {countdown && (
               <div
-                className="relative z-10 rounded-2xl px-3.5 py-2 border border-white/[0.08] flex items-center justify-center gap-2 text-xs font-bold text-[#E5E7EB]"
+                className="relative z-10 rounded-2xl px-3.5 py-2 border border-black/[0.08] dark:border-white/[0.08] flex items-center justify-center gap-2 text-xs font-bold text-[#374151] dark:text-[#E5E7EB]"
                 style={{ backgroundColor: `${theme.accentHex}14` }}
               >
                 <Clock className="w-3.5 h-3.5 shrink-0" style={{ color: theme.accentHex }} />
                 <span className="tabular-nums">
-                  باقي <strong className="text-white">{formatNum(countdown.daysLeft)} يوم</strong> على{' '}
+                  باقي <strong className="text-[#15161D] dark:text-white">{formatNum(countdown.daysLeft)} يوم</strong> على{' '}
                   {countdown.title}
                 </span>
               </div>
             )}
 
             {/* Duration Strip */}
-            <div className="relative z-10 grid grid-cols-2 gap-2 pt-2 border-t border-white/[0.06] text-right">
-              <div className="bg-white/[0.04] rounded-2xl px-3 py-2 flex items-center gap-2">
-                <Calendar className="w-4 h-4 text-[#2DD4BF] shrink-0" />
+            <div className="relative z-10 grid grid-cols-2 gap-2 pt-2 border-t border-black/[0.06] dark:border-white/[0.06] text-right">
+              <div className="bg-black/[0.03] dark:bg-white/[0.04] rounded-2xl px-3 py-2 flex items-center gap-2">
+                <Calendar className="w-4 h-4 text-[#0D9488] dark:text-[#2DD4BF] shrink-0" />
                 <div className="min-w-0">
-                  <p className="text-[10px] text-[#8E8E9B]">تاريخ البداية</p>
-                  <p className="text-xs font-extrabold text-white truncate">{startDateText}</p>
+                  <p className="text-[10px] text-[#5C6070] dark:text-[#8E8E9B]">تاريخ البداية</p>
+                  <p className="text-xs font-extrabold text-[#15161D] dark:text-white truncate">{startDateText}</p>
                 </div>
               </div>
-              <div className="bg-white/[0.04] rounded-2xl px-3 py-2 flex items-center gap-2">
-                <Flame className="w-4 h-4 text-[#F5B82E] shrink-0" />
+              <div className="bg-black/[0.03] dark:bg-white/[0.04] rounded-2xl px-3 py-2 flex items-center gap-2">
+                <Flame className="w-4 h-4 text-[#B47709] dark:text-[#F5B82E] shrink-0" />
                 <div className="min-w-0">
-                  <p className="text-[10px] text-[#8E8E9B]">مدة العلاقة</p>
-                  <p className="text-xs font-extrabold text-white tabular-nums">
+                  <p className="text-[10px] text-[#5C6070] dark:text-[#8E8E9B]">مدة العلاقة</p>
+                  <p className="text-xs font-extrabold text-[#15161D] dark:text-white tabular-nums">
                     منذ {formatNum(daysCount)} يوم
                   </p>
                 </div>
@@ -1146,24 +1260,27 @@ export const RelationDetailModal: React.FC<{
 
             {/* 6. Quick Actions: Message + Share Card */}
             <div className="relative z-10 flex items-center gap-2 pt-1">
-              {onOpenConversation && (
+              {isParticipant && onOpenConversation && (
                 <SecondaryButton
                   size="sm"
                   variant="teal"
                   className="flex-1 min-h-[44px]"
                   onClick={async () => {
-                    const targetObj: UserProfile = partnerProfile || {
-                      id: partnerId,
-                      publicId: 10000,
-                      displayName: partnerName,
-                      avatarUrl: partnerAvatar,
-                      bio: '',
-                      vipPoints: 0,
-                      role: 'member',
-                      isBanned: false,
-                      activeFrameId: '',
-                      activeEntryEffectId: '',
-                    };
+                    const targetObj: UserProfile =
+                      partnerProfile && partnerProfile.id === partnerId
+                        ? partnerProfile
+                        : {
+                            id: partnerId,
+                            publicId: 10000,
+                            displayName: partnerName,
+                            avatarUrl: partnerAvatar,
+                            bio: '',
+                            vipPoints: 0,
+                            role: 'member',
+                            isBanned: false,
+                            activeFrameId: '',
+                            activeEntryEffectId: '',
+                          };
                     const cid = await getOrCreateConversation(me, targetObj);
                     onClose();
                     onOpenConversation(cid, partnerName);
@@ -1176,7 +1293,7 @@ export const RelationDetailModal: React.FC<{
               <SecondaryButton
                 size="sm"
                 variant="neutral"
-                className={`${onOpenConversation ? 'flex-1' : 'w-full'} min-h-[44px]`}
+                className={`${isParticipant && onOpenConversation ? 'flex-1' : 'w-full'} min-h-[44px]`}
                 disabled={sharingCard}
                 onClick={() => void handleShareCard()}
               >
@@ -1187,20 +1304,20 @@ export const RelationDetailModal: React.FC<{
           </div>
 
           {/* Progression & Real Daily Pulse Activity */}
-          <div className="rounded-3xl bg-[#16161B] border border-white/[0.08] p-4 space-y-3">
+          <div className="rounded-3xl bg-white dark:bg-[#16161B] border border-black/[0.08] dark:border-white/[0.08] p-4 space-y-3 shadow-sm dark:shadow-none">
             <div className="flex items-center justify-between gap-2">
               <div>
-                <p className="text-sm font-black text-white">تطور العلاقة والتفاعل</p>
-                <p className="text-[11px] text-[#9A9AA6] tabular-nums">
+                <p className="text-sm font-black text-[#15161D] dark:text-white">تطور العلاقة والتفاعل</p>
+                <p className="text-[11px] text-[#5C6070] dark:text-[#9A9AA6] tabular-nums">
                   الرصيد المشترك: {formatNum(prog.points)} نقطة تفاعل (XP)
                 </p>
               </div>
-              <span className="text-xs font-black text-[#2DD4BF] tabular-nums">
+              <span className="text-xs font-black text-[#0D9488] dark:text-[#2DD4BF] tabular-nums">
                 {prog.progressPct}%
               </span>
             </div>
 
-            <div className="w-full h-2.5 rounded-full bg-white/[0.06] overflow-hidden">
+            <div className="w-full h-2.5 rounded-full bg-black/[0.07] dark:bg-white/[0.06] overflow-hidden">
               <div
                 className="h-full rounded-full transition-all duration-300"
                 style={{
@@ -1210,7 +1327,7 @@ export const RelationDetailModal: React.FC<{
               />
             </div>
 
-            <div className="flex items-center justify-between text-[11px] text-[#8E8E9B] tabular-nums">
+            <div className="flex items-center justify-between text-[11px] text-[#5C6070] dark:text-[#8E8E9B] tabular-nums">
               <span>المستوى {prog.level}</span>
               <span>
                 {prog.level >= 180
@@ -1219,196 +1336,208 @@ export const RelationDetailModal: React.FC<{
               </span>
             </div>
 
-            <GoldButton
-              size="md"
-              className="w-full min-h-[48px]"
-              disabled={pulsedToday || busyPulse}
-              onClick={() => void handleDailyPulse()}
-            >
-              <Zap className="w-4 h-4" />
-              <span>
-                {pulsedToday
-                  ? 'تم تسجيل نبضة التفاعل اليوم ✓'
-                  : busyPulse
-                    ? 'جاري التسجيل...'
-                    : 'نبضة تفاعل يومية (+35 XP)'}
-              </span>
-            </GoldButton>
+            {isParticipant && (
+              <>
+                <GoldButton
+                  size="md"
+                  className="w-full min-h-[48px]"
+                  disabled={pulsedToday || busyPulse}
+                  onClick={() => void handleDailyPulse()}
+                >
+                  <Zap className="w-4 h-4" />
+                  <span>
+                    {pulsedToday
+                      ? 'تم تسجيل نبضة التفاعل اليوم ✓'
+                      : busyPulse
+                        ? 'جاري التسجيل...'
+                        : 'نبضة تفاعل يومية (+35 XP)'}
+                  </span>
+                </GoldButton>
 
-            <div className="flex items-center justify-between text-[11px] text-[#8E8E9B] pt-0.5">
-              <span>
-                حالة الشريك اليوم:{' '}
-                <strong className={partnerPulsedToday ? 'text-[#2DD4BF]' : 'text-[#9A9AA6]'}>
-                  {partnerPulsedToday ? 'تفاعل اليوم ✓' : 'بانتظار تفاعله اليوم'}
-                </strong>
-              </span>
-              <span className="tabular-nums font-bold text-[#D4D4DC]">
-                نبضة اليوم ({dailyPulseCount}/2)
-              </span>
-            </div>
-          </div>
-
-          {/* 3. Vertical Timeline of Milestones */}
-          <div className="rounded-3xl bg-[#16161B] border border-white/[0.08] p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <p className="text-sm font-black text-white flex items-center gap-1.5">
-                <Gift className="w-4 h-4 text-[#F5B82E]" />
-                <span>الخط الزمني للمحطات والمكافآت</span>
-              </p>
-              <span className="text-[11px] text-[#8E8E9B]">متاحة لكلا الطرفين</span>
-            </div>
-
-            <MilestoneTimeline
-              startDateText={startDateText}
-              hasStarted={Boolean(liveRel.startedAtMs && liveRel.startedAtMs > 0)}
-              currentLevel={prog.level}
-              claimedSet={claimedSet}
-              meId={me.id}
-              accentHex={theme.accentHex}
-              busyClaimLevel={busyClaimLevel}
-              onClaim={(m) => void handleClaim(m)}
-            />
-          </div>
-
-          {/* Keepsake & Type Switcher */}
-          <div className="rounded-3xl bg-[#16161B] border border-white/[0.08] p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-sm font-black text-white flex items-center gap-1.5">
-                <Sparkles className="w-4 h-4 text-[#2DD4BF]" />
-                <span>تطوير وتغيير التذكار</span>
-              </p>
-              <button
-                type="button"
-                onClick={() => setCustomizeOpen((v) => !v)}
-                className="min-h-[44px] px-2 text-xs font-extrabold text-[#2DD4BF] cursor-pointer"
-              >
-                {customizeOpen ? 'إغلاق التعديل' : 'تخصيص العلاقة'}
-              </button>
-            </div>
-
-            {customizeOpen ? (
-              <div className="space-y-3 pt-1">
-                <div className="grid grid-cols-3 gap-1.5">
-                  {RELATION_TYPE_SPECS.map((s) => (
-                    <button
-                      key={s.id}
-                      type="button"
-                      onClick={() => setDraftType(s.id)}
-                      className={`min-h-[44px] py-2 px-1.5 rounded-xl border text-[11px] font-black cursor-pointer transition-all flex flex-col items-center gap-1 ${
-                        draftType === s.id
-                          ? 'border-white/50 bg-[#23232E] text-white'
-                          : 'border-white/[0.06] bg-[#121217] text-[#9A9AA6]'
-                      }`}
-                    >
-                      <SeatRelationBeam relationType={s.id} compact />
-                      <span>{s.label}</span>
-                    </button>
-                  ))}
+                <div className="flex items-center justify-between text-[11px] text-[#5C6070] dark:text-[#8E8E9B] pt-0.5">
+                  <span>
+                    حالة الشريك اليوم:{' '}
+                    <strong className={partnerPulsedToday ? 'text-[#0D9488] dark:text-[#2DD4BF]' : 'text-[#6B7080] dark:text-[#9A9AA6]'}>
+                      {partnerPulsedToday ? 'تفاعل اليوم ✓' : 'بانتظار تفاعله اليوم'}
+                    </strong>
+                  </span>
+                  <span className="tabular-nums font-bold text-[#15161D] dark:text-[#D4D4DC]">
+                    نبضة اليوم ({dailyPulseCount}/2)
+                  </span>
                 </div>
-
-                <div className="flex items-center gap-2 overflow-x-auto pb-1">
-                  {availableKeepsakes.map((item) => {
-                    const active = draftKeepsakeId === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => setDraftKeepsakeId(item.id)}
-                        className={`shrink-0 w-24 min-h-[44px] rounded-2xl p-2 flex flex-col items-center gap-1 border cursor-pointer ${
-                          active ? 'bg-[#1D1D26] border-[#2DD4BF]' : 'bg-[#121217] border-white/[0.06]'
-                        }`}
-                      >
-                        <KeepsakeArtwork keepsake={item} level={prog.level} size="sm" />
-                        <span className="text-[10px] font-bold text-white truncate w-full text-center">
-                          {item.name}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <GoldButton
-                    size="sm"
-                    className="flex-1 min-h-[44px]"
-                    disabled={busyAppearance}
-                    onClick={() => void handleSaveAppearance()}
-                  >
-                    {busyAppearance ? 'جاري الحفظ...' : 'حفظ التغييرات'}
-                  </GoldButton>
-                  {onOpenKeepsakesStore && (
-                    <SecondaryButton
-                      size="sm"
-                      variant="teal"
-                      className="min-h-[44px]"
-                      onClick={() => {
-                        onClose();
-                        onOpenKeepsakesStore();
-                      }}
-                    >
-                      <ShoppingBag className="w-4 h-4" />
-                      <span>شراء تذكار</span>
-                    </SecondaryButton>
-                  )}
-                </div>
-              </div>
-            ) : (
-              <p className="text-xs text-[#9A9AA6]">
-                التذكار الحالي: <strong className="text-white">{ks.name}</strong> · يتطور مظهر الهالة
-                تلقائياً عند الوصول إلى المستويات 5 و 15 و 30 و 60.
-              </p>
+              </>
             )}
           </div>
 
-          {/* Privacy & Termination Rules */}
-          <div className="rounded-3xl bg-[#16161B] border border-white/[0.08] p-4 space-y-3">
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <span className="w-9 h-9 rounded-xl bg-white/[0.06] flex items-center justify-center shrink-0">
-                  {hiddenByMe ? (
-                    <EyeOff className="w-4 h-4 text-[#F5B82E]" />
-                  ) : (
-                    <Eye className="w-4 h-4 text-[#2DD4BF]" />
-                  )}
-                </span>
-                <div className="min-w-0">
-                  <p className="text-xs font-extrabold text-white">
-                    {hiddenByMe ? 'العلاقة مخفية من طرفك' : 'إظهار العلاقة في الملف العام'}
-                  </p>
-                  <p className="text-[11px] text-[#8E8E9B]">
-                    {hiddenByPartner
-                      ? 'الطرف الآخر اختار إخفاء هذه العلاقة عن العموم.'
-                      : hiddenByMe
-                        ? 'لا يظهر التذكار في ملفك العام للآخرين حالياً.'
-                        : 'تظهر العلاقة والتذكار للزوار في ملفكما العام.'}
-                  </p>
-                </div>
+          {/* 3. Vertical Timeline of Milestones (participant view) */}
+          {isParticipant && (
+            <div className="rounded-3xl bg-white dark:bg-[#16161B] border border-black/[0.08] dark:border-white/[0.08] p-4 space-y-3 shadow-sm dark:shadow-none">
+              <div className="flex items-center justify-between">
+                <p className="text-sm font-black text-[#15161D] dark:text-white flex items-center gap-1.5">
+                  <Gift className="w-4 h-4 text-[#B47709] dark:text-[#F5B82E]" />
+                  <span>الخط الزمني للمحطات والمكافآت</span>
+                </p>
+                <span className="text-[11px] text-[#5C6070] dark:text-[#8E8E9B]">متاحة لكلا الطرفين</span>
               </div>
-              <button
-                type="button"
-                disabled={busyPrivacy}
-                onClick={() => void handleTogglePrivacy()}
-                className={`min-h-[44px] px-3.5 rounded-xl text-xs font-black cursor-pointer shrink-0 ${
-                  hiddenByMe
-                    ? 'bg-[#2DD4BF]/15 text-[#2DD4BF]'
-                    : 'bg-white/[0.07] text-[#F5B82E]'
-                }`}
-              >
-                {busyPrivacy ? '...' : hiddenByMe ? 'إظهار' : 'إخفاء'}
-              </button>
-            </div>
 
-            <div className="pt-2 border-t border-white/[0.06]">
-              <button
-                type="button"
-                onClick={() => setConfirmEndOpen(true)}
-                className="w-full min-h-[44px] rounded-xl bg-[#E5484D]/12 hover:bg-[#E5484D]/22 border border-[#E5484D]/30 text-[#FF8C90] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <HeartOff className="w-4 h-4" />
-                <span>إنهاء العلاقة المشتركة</span>
-              </button>
+              <MilestoneTimeline
+                startDateText={startDateText}
+                hasStarted={Boolean(liveRel.startedAtMs && liveRel.startedAtMs > 0)}
+                currentLevel={prog.level}
+                claimedSet={claimedSet}
+                meId={me.id}
+                accentHex={theme.accentHex}
+                busyClaimLevel={busyClaimLevel}
+                onClaim={(m) => void handleClaim(m)}
+              />
             </div>
-          </div>
+          )}
+
+          {/* Keepsake & Type Switcher (participants only) */}
+          {isParticipant && (
+            <div className="rounded-3xl bg-white dark:bg-[#16161B] border border-black/[0.08] dark:border-white/[0.08] p-4 space-y-3 shadow-sm dark:shadow-none">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-sm font-black text-[#15161D] dark:text-white flex items-center gap-1.5">
+                  <Sparkles className="w-4 h-4 text-[#0D9488] dark:text-[#2DD4BF]" />
+                  <span>تطوير وتغيير التذكار</span>
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setCustomizeOpen((v) => !v)}
+                  className="min-h-[44px] px-2 text-xs font-extrabold text-[#0D9488] dark:text-[#2DD4BF] cursor-pointer"
+                >
+                  {customizeOpen ? 'إغلاق التعديل' : 'تخصيص العلاقة'}
+                </button>
+              </div>
+
+              {customizeOpen ? (
+                <div className="space-y-3 pt-1">
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {RELATION_TYPE_SPECS.map((s) => (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onClick={() => setDraftType(s.id)}
+                        className={`min-h-[44px] py-2 px-1.5 rounded-xl border text-[11px] font-black cursor-pointer transition-all flex flex-col items-center gap-1 ${
+                          draftType === s.id
+                            ? 'border-[#0D9488]/60 bg-[#E6F7F4] text-[#0F766E] dark:border-white/50 dark:bg-[#23232E] dark:text-white'
+                            : 'border-black/[0.07] bg-[#F3F1EC] text-[#5C6070] dark:border-white/[0.06] dark:bg-[#121217] dark:text-[#9A9AA6]'
+                        }`}
+                      >
+                        <SeatRelationBeam relationType={s.id} compact />
+                        <span>{s.label}</span>
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                    {availableKeepsakes.map((item) => {
+                      const active = draftKeepsakeId === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => setDraftKeepsakeId(item.id)}
+                          className={`shrink-0 w-24 min-h-[44px] rounded-2xl p-2 flex flex-col items-center gap-1 border cursor-pointer ${
+                            active
+                              ? 'bg-[#E6F7F4] border-[#0D9488] dark:bg-[#1D1D26] dark:border-[#2DD4BF]'
+                              : 'bg-[#F3F1EC] border-black/[0.07] dark:bg-[#121217] dark:border-white/[0.06]'
+                          }`}
+                        >
+                          <KeepsakeArtwork keepsake={item} level={prog.level} size="sm" />
+                          <span className="text-[10px] font-bold text-[#15161D] dark:text-white truncate w-full text-center">
+                            {item.name}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <GoldButton
+                      size="sm"
+                      className="flex-1 min-h-[44px]"
+                      disabled={busyAppearance}
+                      onClick={() => void handleSaveAppearance()}
+                    >
+                      {busyAppearance ? 'جاري الحفظ...' : 'حفظ التغييرات'}
+                    </GoldButton>
+                    {onOpenKeepsakesStore && (
+                      <SecondaryButton
+                        size="sm"
+                        variant="teal"
+                        className="min-h-[44px]"
+                        onClick={() => {
+                          onClose();
+                          onOpenKeepsakesStore();
+                        }}
+                      >
+                        <ShoppingBag className="w-4 h-4" />
+                        <span>شراء تذكار</span>
+                      </SecondaryButton>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <p className="text-xs text-[#5C6070] dark:text-[#9A9AA6]">
+                  التذكار الحالي: <strong className="text-[#15161D] dark:text-white">{ks.name}</strong> · يتطور مظهر الهالة
+                  تلقائياً عند الوصول إلى المستويات 5 و 15 و 30 و 60.
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* Privacy & Termination Rules (participants only) */}
+          {isParticipant && (
+            <div className="rounded-3xl bg-white dark:bg-[#16161B] border border-black/[0.08] dark:border-white/[0.08] p-4 space-y-3 shadow-sm dark:shadow-none">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="w-9 h-9 rounded-xl bg-black/[0.05] dark:bg-white/[0.06] flex items-center justify-center shrink-0">
+                    {hiddenByMe ? (
+                      <EyeOff className="w-4 h-4 text-[#B47709] dark:text-[#F5B82E]" />
+                    ) : (
+                      <Eye className="w-4 h-4 text-[#0D9488] dark:text-[#2DD4BF]" />
+                    )}
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-xs font-extrabold text-[#15161D] dark:text-white">
+                      {hiddenByMe ? 'العلاقة مخفية من طرفك' : 'إظهار العلاقة في الملف العام'}
+                    </p>
+                    <p className="text-[11px] text-[#5C6070] dark:text-[#8E8E9B]">
+                      {hiddenByPartner
+                        ? 'الطرف الآخر اختار إخفاء هذه العلاقة عن العموم.'
+                        : hiddenByMe
+                          ? 'لا يظهر التذكار في ملفك العام للآخرين حالياً.'
+                          : 'تظهر العلاقة والتذكار للزوار في ملفكما العام.'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={busyPrivacy}
+                  onClick={() => void handleTogglePrivacy()}
+                  className={`min-h-[44px] px-3.5 rounded-xl text-xs font-black cursor-pointer shrink-0 ${
+                    hiddenByMe
+                      ? 'bg-[#0D9488]/12 dark:bg-[#2DD4BF]/15 text-[#0F766E] dark:text-[#2DD4BF]'
+                      : 'bg-black/[0.05] dark:bg-white/[0.07] text-[#92580A] dark:text-[#F5B82E]'
+                  }`}
+                >
+                  {busyPrivacy ? '...' : hiddenByMe ? 'إظهار' : 'إخفاء'}
+                </button>
+              </div>
+
+              <div className="pt-2 border-t border-black/[0.06] dark:border-white/[0.06]">
+                <button
+                  type="button"
+                  onClick={() => setConfirmEndOpen(true)}
+                  className="w-full min-h-[44px] rounded-xl bg-[#E5484D]/12 hover:bg-[#E5484D]/22 border border-[#E5484D]/30 text-[#FF8C90] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <HeartOff className="w-4 h-4" />
+                  <span>إنهاء العلاقة المشتركة</span>
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </BottomSheetModal>
 

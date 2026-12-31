@@ -2,14 +2,14 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import { collection, limit, onSnapshot, orderBy, query, where } from 'firebase/firestore';
 import {
   AudioLines,
-  Calendar,
   ChevronLeft,
-  ChevronRight,
-  Globe,
+  Filter,
   Lock,
   Plus,
+  Radio,
   RotateCcw,
   Search,
+  ShieldCheck,
   Trophy,
   WifiOff,
   X,
@@ -17,7 +17,7 @@ import {
 import acousticBannerImg from '../../assets/images/rooms_acoustic_poetry_banner_1797281551066.jpg';
 import diwaniyaBannerImg from '../../assets/images/rooms_diwaniya_challenge_banner_1797281551724.jpg';
 import partyImg from '../../assets/images/toptop_party_stage_1796691410908.jpg';
-import { OperationType, db, handleFirestoreError } from '../../firebase';
+import { OperationType, auth, db, handleFirestoreError } from '../../firebase';
 import {
   STARTER_ROOM_IDS,
   createVoiceRoom,
@@ -31,26 +31,26 @@ import {
   formatNum,
   formatRoomDisplayTitle,
   formatShortRoomId,
+  isAppAdmin,
   roomLevelFor,
   tsMillis,
 } from '../../types/app';
+import { QuickAdminControlsSheet } from '../admin/QuickAdminControlsSheet';
 import { LeaderboardModal } from '../games/TopTopSocialModals';
 import {
   BottomSheetModal,
   GoldButton,
   PickerSheet,
   SecondaryButton,
-  SegmentedTabs,
   useToast,
 } from '../ui/LuxUI';
 import { RoomCard } from './RoomCard';
 
-type MainRoomMode = 'my_rooms' | 'popular';
+type MainRoomMode = 'popular' | 'my_rooms';
 type MySubTab = 'following' | 'joined' | 'recent';
-type PopularSubTab = 'suggested' | 'games' | 'events';
+type PopularSubTab = 'suggested' | 'events';
 
-const ROOM_CATEGORIES = ['الكل', 'Room عام', 'موسيقى وطرب', 'ألعاب وتحديات', 'شعر وأدب', 'فعاليات'];
-const COUNTRY_FILTERS = ['كل الدول', 'السعودية 🇸🇦', 'الإمارات 🇦🇪', 'الكويت 🇰🇼', 'قطر 🇶🇦', 'مصر 🇪🇬'];
+const ROOM_CATEGORIES = ['الكل', 'Room عام', 'موسيقى وطرب', 'شعر وأدب', 'فعاليات'];
 
 interface RoomBannerSlide {
   id: 'stage' | 'challenges' | 'acoustic';
@@ -66,18 +66,18 @@ const BANNER_SLIDES: RoomBannerSlide[] = [
   {
     id: 'stage',
     kicker: 'سهرات مباشرة',
-    title: 'حين تصبح الكلمة دنيا · حفلات FFF KSA',
-    subtitle: 'غرف Room صوتية حية ومسابقات أسبوعية مع نخبة المضيفين',
+    title: 'حفلات FFF KSA الصوتية',
+    subtitle: 'غرف حية ومسابقات أسبوعية مع نخبة المضيفين',
     ctaLabel: 'انضم لأقوى Room',
     image: partyImg,
     accentHex: '#2DD4BF',
   },
   {
     id: 'challenges',
-    kicker: 'تحديات الأسبوع',
-    title: 'ديوانيات اللعب والتحدي المباشر',
-    subtitle: 'طاولات لودو وأونو وتحديات فورية مع جوائز يومية',
-    ctaLabel: 'تصفح غرف الألعاب',
+    kicker: 'فعاليات الأسبوع',
+    title: 'ديوانيات السوالف والمسابقات المباشرة',
+    subtitle: 'فعاليات صوتية وتحديات PK فورية مع جوائز يومية',
+    ctaLabel: 'تصفح الفعاليات',
     image: diwaniyaBannerImg,
     accentHex: '#F5B82E',
   },
@@ -98,14 +98,12 @@ export const RoomsHomeView: React.FC<{
   onEnterRoom: (room: VoiceRoom) => void;
   onOpenUserProfile?: (uid: string) => void;
 }> = ({ profile, activeRoomId, onEnterRoom, onOpenUserProfile }) => {
-  const [mode, setMode] = useState<MainRoomMode>('my_rooms');
+  const [mode, setMode] = useState<MainRoomMode>('popular');
   const [mySubTab, setMySubTab] = useState<MySubTab>('following');
   const [popSubTab, setPopSubTab] = useState<PopularSubTab>('suggested');
 
   const [selectedCategory, setSelectedCategory] = useState('الكل');
-  const [selectedCountry, setSelectedCountry] = useState('كل الدول');
   const [categoryPickerOpen, setCategoryPickerOpen] = useState(false);
-  const [countryPickerOpen, setCountryPickerOpen] = useState(false);
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchText, setSearchText] = useState('');
@@ -136,6 +134,8 @@ export const RoomsHomeView: React.FC<{
   const [passwordInput, setPasswordInput] = useState('');
   const [joiningId, setJoiningId] = useState<string | null>(null);
   const [leaderboardOpen, setLeaderboardOpen] = useState(false);
+  const [quickAdminOpen, setQuickAdminOpen] = useState(false);
+  const canManageApp = isAppAdmin(profile, auth.currentUser?.email);
   const [personalCoverFailed, setPersonalCoverFailed] = useState(false);
   const [bannerPaused, setBannerPaused] = useState(false);
   const bannerTouchXRef = useRef<number | null>(null);
@@ -162,10 +162,13 @@ export const RoomsHomeView: React.FC<{
     const syncIndicator = () => {
       const activeBtn = mode === 'my_rooms' ? myRoomsBtnRef.current : popularBtnRef.current;
       if (!activeBtn || !modeNavRef.current) return;
-      setModeIndicator({
-        left: activeBtn.offsetLeft,
-        width: activeBtn.offsetWidth,
-      });
+      const nextLeft = activeBtn.offsetLeft;
+      const nextWidth = activeBtn.offsetWidth;
+      setModeIndicator((prev) =>
+        prev.left === nextLeft && prev.width === nextWidth
+          ? prev
+          : { left: nextLeft, width: nextWidth }
+      );
     };
     syncIndicator();
     window.addEventListener('resize', syncIndicator);
@@ -188,7 +191,11 @@ export const RoomsHomeView: React.FC<{
         void deleteStarterRoomsIfOwned(rawList, profile.id);
         const list = rawList
           .filter((r) => !STARTER_ROOM_IDS.includes(r.id))
-          .sort((a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt));
+          .sort((a, b) => {
+            const memberDiff = (b.memberCount || 0) - (a.memberCount || 0);
+            if (memberDiff !== 0) return memberDiff;
+            return tsMillis(b.createdAt) - tsMillis(a.createdAt);
+          });
         setRooms(list);
         setLoading(false);
       },
@@ -224,13 +231,14 @@ export const RoomsHomeView: React.FC<{
           .sort((a, b) => (orderMap.get(a.id) ?? 99) - (orderMap.get(b.id) ?? 99));
       }
     } else {
-      list.sort((a, b) => (b.memberCount || 0) - (a.memberCount || 0));
-      if (popSubTab === 'games') {
-        const gameFiltered = list.filter((r) => r.category.includes('ألعاب'));
-        if (gameFiltered.length > 0) list = gameFiltered;
-      } else if (popSubTab === 'events') {
-        const eventFiltered = list.filter((r) => r.isFeatured || r.category.includes('فعال'));
-        if (eventFiltered.length > 0) list = eventFiltered;
+      list.sort((a, b) => {
+        const diff = (b.memberCount || 0) - (a.memberCount || 0);
+        if (diff !== 0) return diff;
+        if (Boolean(b.isFeatured) !== Boolean(a.isFeatured)) return b.isFeatured ? 1 : -1;
+        return tsMillis(b.createdAt) - tsMillis(a.createdAt);
+      });
+      if (popSubTab === 'events') {
+        list = list.filter((r) => r.isFeatured || r.category.includes('فعال'));
       }
     }
 
@@ -258,6 +266,14 @@ export const RoomsHomeView: React.FC<{
     return list;
   }, [rooms, mode, mySubTab, popSubTab, selectedCategory, searchText, profile.id, recentIds]);
 
+  const quickJoinTarget = useMemo(() => {
+    const candidate =
+      filteredRooms.find((r) => !r.isPrivate && (r.memberCount || 0) > 0 && r.id !== activeRoomId) ||
+      filteredRooms.find((r) => !r.isPrivate && r.id !== activeRoomId) ||
+      null;
+    return candidate;
+  }, [filteredRooms, activeRoomId]);
+
   const recordRecentRoom = (roomId: string) => {
     setRecentIds((prev) => {
       const next = [roomId, ...prev.filter((id) => id !== roomId)].slice(0, 15);
@@ -271,6 +287,11 @@ export const RoomsHomeView: React.FC<{
   };
 
   const handleOpenRoom = async (room: VoiceRoom, pw?: string) => {
+    if (activeRoomId === room.id && !pw) {
+      recordRecentRoom(room.id);
+      onEnterRoom(room);
+      return;
+    }
     setJoiningId(room.id);
     try {
       const status = await joinRoom({
@@ -349,26 +370,21 @@ export const RoomsHomeView: React.FC<{
     }
   };
 
-  const hasActiveFilter =
-    selectedCategory !== 'الكل' ||
-    (mode === 'popular' && selectedCountry !== 'كل الدول') ||
-    searchText.trim().length > 0;
+  const hasActiveFilter = selectedCategory !== 'الكل' || searchText.trim().length > 0;
 
   const resetFilters = () => {
     setSelectedCategory('الكل');
-    setSelectedCountry('كل الدول');
     setSearchText('');
   };
 
   const sectionHeading = useMemo(() => {
     if (mode === 'my_rooms') {
-      if (mySubTab === 'following') return 'غرف أتابعها';
+      if (mySubTab === 'following') return 'غرفي والمتابعة';
       if (mySubTab === 'joined') return 'غرف انضممت إليها';
       return 'الغرف التي زرتها مؤخراً';
     }
-    if (popSubTab === 'games') return 'غرف الألعاب والتحديات';
     if (popSubTab === 'events') return 'الفعاليات المباشرة';
-    return 'الغرف المقترحة';
+    return 'الغرف النشطة الآن';
   }, [mode, mySubTab, popSubTab]);
 
   const emptyStateCopy = useMemo(() => {
@@ -396,12 +412,6 @@ export const RoomsHomeView: React.FC<{
         hint: 'تصفح تبويب «الأكثر» لاكتشاف غرف Room جديدة أو أنشئ غرفتك الآن.',
       };
     }
-    if (popSubTab === 'games') {
-      return {
-        title: 'لا توجد غرف ألعاب مفتوحة الآن',
-        hint: 'كن أول من يفتح غرفة ألعاب وتحديات وادعُ أصدقاءك.',
-      };
-    }
     if (popSubTab === 'events') {
       return {
         title: 'لا توجد فعاليات مباشرة حالياً',
@@ -409,7 +419,7 @@ export const RoomsHomeView: React.FC<{
       };
     }
     return {
-      title: 'لا توجد غرف مقترحة حالياً',
+      title: 'لا توجد غرف نشطة حالياً',
       hint: 'أنشئ غرفتك الصوتية الأولى وابدأ البث المباشر.',
     };
   }, [mode, mySubTab, popSubTab, searchText, selectedCategory]);
@@ -428,7 +438,7 @@ export const RoomsHomeView: React.FC<{
     }
     if (slide.id === 'challenges') {
       setMode('popular');
-      setPopSubTab('games');
+      setPopSubTab('events');
       setSelectedCategory('الكل');
       return;
     }
@@ -437,39 +447,151 @@ export const RoomsHomeView: React.FC<{
     setSelectedCategory('موسيقى وطرب');
   };
 
-  return (
-    <div className="min-h-screen bg-[#07070A] pb-[calc(7rem+env(safe-area-inset-bottom))] lg:pb-12">
-      {/* 1. Sticky Glass Header: Mode Switcher with Sliding Indicator + 44px Glass Actions */}
-      <header className="sticky top-0 z-30 bg-[#07070A]/85 backdrop-blur-xl border-b border-white/[0.08] pt-[env(safe-area-inset-top)] shadow-[0_8px_28px_rgba(0,0,0,0.35)]">
-        <div className="max-w-6xl mx-auto px-4 h-[58px] flex items-center justify-between gap-3">
-          <div ref={modeNavRef} className="relative flex items-center gap-6 h-full">
-            <button
-              ref={myRoomsBtnRef}
-              type="button"
-              onClick={() => setMode('my_rooms')}
-              className={`min-h-[44px] px-1 font-display transition-colors cursor-pointer whitespace-nowrap flex items-center ${
-                mode === 'my_rooms'
-                  ? 'text-[22px] font-black text-white'
-                  : 'text-[18px] font-bold text-[#7C7C8A] hover:text-white/80'
-              }`}
+  const leadRooms = !searchText.trim() && filteredRooms.length > 4 ? filteredRooms.slice(0, 4) : filteredRooms;
+  const restRooms = !searchText.trim() && filteredRooms.length > 4 ? filteredRooms.slice(4) : [];
+
+  const renderShowcaseBanner = () => (
+    <section
+      onMouseEnter={() => setBannerPaused(true)}
+      onMouseLeave={() => setBannerPaused(false)}
+      onTouchStart={(e) => {
+        setBannerPaused(true);
+        bannerTouchXRef.current = e.touches[0].clientX;
+      }}
+      onTouchEnd={(e) => {
+        const startX = bannerTouchXRef.current;
+        bannerTouchXRef.current = null;
+        setBannerPaused(false);
+        if (startX === null) return;
+        const dx = e.changedTouches[0].clientX - startX;
+        if (Math.abs(dx) < 36) return;
+        if (dx < 0) {
+          setBannerIndex((prev) => (prev + 1) % BANNER_SLIDES.length);
+        } else {
+          setBannerIndex((prev) => (prev - 1 + BANNER_SLIDES.length) % BANNER_SLIDES.length);
+        }
+      }}
+      className="relative rounded-[20px] overflow-hidden border border-black/[0.08] dark:border-white/[0.09] h-[132px] sm:h-[148px] bg-[#101017] select-none"
+    >
+      {BANNER_SLIDES.map((slide, idx) => (
+        <img
+          key={slide.id}
+          src={slide.image}
+          alt={slide.title}
+          loading={idx === 0 ? 'eager' : 'lazy'}
+          decoding="async"
+          referrerPolicy="no-referrer"
+          className={`absolute inset-0 w-full h-full object-cover transition-all duration-700 ease-out ${
+            bannerIndex === idx ? 'opacity-100 scale-[1.01]' : 'opacity-0 scale-105 pointer-events-none'
+          }`}
+        />
+      ))}
+
+      <div
+        aria-hidden="true"
+        className="absolute inset-0 bg-gradient-to-l from-[#07070A]/94 via-[#07070A]/76 to-[#07070A]/30"
+      />
+
+      <div className="relative z-10 h-full flex flex-col justify-between p-4 sm:p-5">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <span
+              className="text-[11px] font-black tracking-wide block"
+              style={{ color: activeSlide.accentHex }}
             >
-              غرفي
-            </button>
+              {activeSlide.kicker}
+            </span>
+            <h2 className="font-display text-base sm:text-xl font-black text-white leading-snug text-balance truncate mt-0.5">
+              {activeSlide.title}
+            </h2>
+            <p className="text-xs text-[#C8C8D4] line-clamp-1 mt-0.5">
+              {activeSlide.subtitle}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={() => handleBannerAction(activeSlide)}
+            className="min-h-[38px] px-3.5 rounded-xl bg-white/14 hover:bg-white/22 backdrop-blur-md border border-white/20 text-xs font-extrabold text-white inline-flex items-center gap-1.5 active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
+          >
+            <span>{activeSlide.ctaLabel}</span>
+            <ChevronLeft className="w-3.5 h-3.5" style={{ color: activeSlide.accentHex }} />
+          </button>
+
+          <div className="flex items-center gap-1" role="tablist" aria-label="شرائح العروض">
+            {BANNER_SLIDES.map((s, idx) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => setBannerIndex(idx)}
+                aria-label={s.kicker}
+                aria-selected={bannerIndex === idx}
+                role="tab"
+                className="min-w-[24px] min-h-[28px] flex items-center justify-center cursor-pointer"
+              >
+                <span
+                  className="h-1.5 rounded-full transition-all duration-300"
+                  style={{
+                    width: bannerIndex === idx ? '20px' : '6px',
+                    backgroundColor:
+                      bannerIndex === idx ? activeSlide.accentHex : 'rgba(255,255,255,0.38)',
+                  }}
+                />
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+
+  const subTabs =
+    mode === 'popular'
+      ? ([
+          { id: 'suggested', label: 'الكل' },
+          { id: 'events', label: 'فعاليات' },
+        ] as const)
+      : ([
+          { id: 'following', label: 'المتابعة' },
+          { id: 'joined', label: 'انضممت' },
+          { id: 'recent', label: 'مؤخراً' },
+        ] as const);
+
+  return (
+    <div className="min-h-screen bg-[#F5F3EE] dark:bg-[#07070A] pb-[calc(7rem+env(safe-area-inset-bottom))] lg:pb-12">
+      {/* 1. Compact Single-Row Sticky Header (<= 56px, well under 15% mobile cap) */}
+      <header className="sticky top-0 z-30 lux-glass border-b border-black/[0.07] dark:border-white/[0.08] pt-[env(safe-area-inset-top)]">
+        <div className="max-w-6xl mx-auto px-4 h-[56px] flex items-center justify-between gap-3">
+          <div ref={modeNavRef} className="relative flex items-center gap-6 h-full">
             <button
               ref={popularBtnRef}
               type="button"
               onClick={() => setMode('popular')}
               className={`min-h-[44px] px-1 font-display transition-colors cursor-pointer whitespace-nowrap flex items-center ${
                 mode === 'popular'
-                  ? 'text-[22px] font-black text-white'
-                  : 'text-[18px] font-bold text-[#7C7C8A] hover:text-white/80'
+                  ? 'text-[21px] font-black text-[#15161D] dark:text-white'
+                  : 'text-[17px] font-bold text-[#6E7282] hover:text-[#15161D] dark:text-[#7C7C8A] dark:hover:text-white/80'
               }`}
             >
               الأكثر
             </button>
+            <button
+              ref={myRoomsBtnRef}
+              type="button"
+              onClick={() => setMode('my_rooms')}
+              className={`min-h-[44px] px-1 font-display transition-colors cursor-pointer whitespace-nowrap flex items-center ${
+                mode === 'my_rooms'
+                  ? 'text-[21px] font-black text-[#15161D] dark:text-white'
+                  : 'text-[17px] font-bold text-[#6E7282] hover:text-[#15161D] dark:text-[#7C7C8A] dark:hover:text-white/80'
+              }`}
+            >
+              غرفي
+            </button>
             <span
               aria-hidden="true"
-              className="absolute bottom-0 left-0 h-[3px] rounded-full bg-gradient-to-r from-[#2DD4BF] to-[#5EEAD4] shadow-[0_0_12px_rgba(45,212,191,0.55)] transition-all duration-300 ease-out pointer-events-none"
+              className="absolute bottom-0 left-0 h-[3px] rounded-full bg-gradient-to-r from-[#0D9488] to-[#14B8A6] dark:from-[#2DD4BF] dark:to-[#5EEAD4] shadow-[0_0_10px_rgba(45,212,191,0.4)] transition-all duration-300 ease-out pointer-events-none"
               style={{
                 width: `${modeIndicator.width}px`,
                 transform: `translateX(${modeIndicator.left}px)`,
@@ -478,29 +600,25 @@ export const RoomsHomeView: React.FC<{
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                setMode('popular');
-                setPopSubTab('events');
-              }}
-              aria-label="الفعاليات المباشرة"
-              className={`w-[44px] h-[44px] rounded-2xl backdrop-blur-md border flex items-center justify-center active:scale-95 transition-all cursor-pointer ${
-                mode === 'popular' && popSubTab === 'events'
-                  ? 'bg-[#2DD4BF]/15 border-[#2DD4BF]/45 text-[#2DD4BF]'
-                  : 'bg-white/[0.06] border-white/[0.1] text-white/90 hover:bg-white/[0.1]'
-              }`}
-            >
-              <Calendar className="w-[19px] h-[19px]" />
-            </button>
+            {canManageApp && (
+              <button
+                type="button"
+                onClick={() => setQuickAdminOpen(true)}
+                aria-label="أدوات الإدارة السريعة"
+                title="أدوات الإدارة السريعة"
+                className="w-[44px] h-[44px] rounded-2xl border border-[#B47709]/30 bg-[#F5B82E]/12 text-[#92580A] hover:bg-[#F5B82E]/20 dark:border-amber-400/35 dark:bg-amber-400/14 dark:text-amber-300 dark:hover:bg-amber-400/22 flex items-center justify-center active:scale-95 transition-all cursor-pointer"
+              >
+                <ShieldCheck className="w-[19px] h-[19px]" />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setSearchOpen((v) => !v)}
               aria-label="بحث عن غرفة"
-              className={`w-[44px] h-[44px] rounded-2xl backdrop-blur-md border flex items-center justify-center active:scale-95 transition-all cursor-pointer ${
+              className={`w-[44px] h-[44px] rounded-2xl border flex items-center justify-center active:scale-95 transition-all cursor-pointer ${
                 searchOpen
-                  ? 'bg-[#2DD4BF]/15 border-[#2DD4BF]/45 text-[#2DD4BF]'
-                  : 'bg-white/[0.06] border-white/[0.1] text-white/90 hover:bg-white/[0.1]'
+                  ? 'bg-[#0D9488]/12 border-[#0D9488]/40 text-[#0F766E] dark:bg-[#2DD4BF]/16 dark:border-[#2DD4BF]/45 dark:text-[#2DD4BF]'
+                  : 'bg-black/[0.04] border-black/[0.08] text-[#2D303A] hover:bg-black/[0.08] dark:bg-white/[0.06] dark:border-white/[0.11] dark:text-white/90 dark:hover:bg-white/[0.1]'
               }`}
             >
               <Search className="w-[19px] h-[19px]" />
@@ -508,15 +626,16 @@ export const RoomsHomeView: React.FC<{
             <button
               type="button"
               onClick={() => setCreateOpen(true)}
-              aria-label="إضافة غرفة"
-              className="w-[44px] h-[44px] rounded-2xl bg-[#2DD4BF]/18 backdrop-blur-md border border-[#2DD4BF]/40 text-[#2DD4BF] hover:bg-[#2DD4BF]/25 flex items-center justify-center shadow-[0_4px_16px_rgba(45,212,191,0.16)] active:scale-95 transition-all cursor-pointer"
+              aria-label="إنشاء غرفة"
+              className="min-h-[44px] px-3.5 rounded-2xl bg-[#0D9488]/12 border border-[#0D9488]/35 text-[#0F766E] hover:bg-[#0D9488]/18 dark:bg-[#2DD4BF]/16 dark:border-[#2DD4BF]/45 dark:text-[#2DD4BF] dark:hover:bg-[#2DD4BF]/24 inline-flex items-center gap-1.5 text-xs font-extrabold active:scale-95 transition-all cursor-pointer whitespace-nowrap"
             >
-              <Plus className="w-5 h-5" />
+              <Plus className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">غرفة جديدة</span>
             </button>
           </div>
         </div>
 
-        {/* 2. Collapsible Animated Search Bar + Clear Button + Room Counter */}
+        {/* Collapsible Animated Search Bar */}
         <div
           className={`grid transition-all duration-300 ease-out ${
             searchOpen ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0 pointer-events-none'
@@ -525,315 +644,176 @@ export const RoomsHomeView: React.FC<{
           <div className="overflow-hidden">
             <div className="max-w-6xl mx-auto px-4 pt-1 pb-3 space-y-2">
               <div className="relative">
-                <Search className="w-4 h-4 text-[#8E8E9B] absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Search className="w-4 h-4 text-[#7C8090] dark:text-[#8E8E9B] absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   value={searchText}
                   onChange={(e) => setSearchText(e.target.value)}
                   placeholder="ابحث باسم الغرفة أو رقم الـ ID أو المضيف..."
-                  className="w-full h-[46px] bg-[#14141B] border border-white/[0.1] focus:border-[#2DD4BF]/70 focus:shadow-[0_0_0_3px_rgba(45,212,191,0.12)] rounded-2xl pr-11 pl-12 text-sm text-white placeholder:text-[#7C7C8A] outline-none transition-all"
+                  className="w-full h-[46px] bg-white dark:bg-[#14141B] border border-black/[0.09] dark:border-white/[0.1] focus:border-[#0D9488]/60 dark:focus:border-[#2DD4BF]/70 rounded-2xl pr-11 pl-12 text-sm text-[#15161D] dark:text-white placeholder:text-[#7C8090] dark:placeholder:text-[#7C7C8A] outline-none transition-all"
                 />
                 {searchText && (
                   <button
                     type="button"
                     onClick={() => setSearchText('')}
                     aria-label="مسح البحث"
-                    className="absolute left-0.5 top-1/2 -translate-y-1/2 w-[44px] h-[44px] rounded-full text-[#9A9AA6] hover:text-white flex items-center justify-center cursor-pointer"
+                    className="absolute left-0.5 top-1/2 -translate-y-1/2 w-[44px] h-[44px] rounded-full text-[#5C6070] hover:text-[#15161D] dark:text-[#9A9AA6] dark:hover:text-white flex items-center justify-center cursor-pointer"
                   >
-                    <span className="w-6 h-6 rounded-full bg-white/[0.08] flex items-center justify-center">
+                    <span className="w-6 h-6 rounded-full bg-black/[0.06] dark:bg-white/[0.08] flex items-center justify-center">
                       <X className="w-3.5 h-3.5" />
                     </span>
                   </button>
                 )}
               </div>
-              <div className="flex items-center justify-between px-1 text-[11px] font-bold text-[#8E8E9B] tabular-nums">
+              <div className="flex items-center justify-between px-1 text-[11px] font-bold text-[#5C6070] dark:text-[#8E8E9B] tabular-nums">
                 <span>{formatNum(filteredRooms.length)} غرفة</span>
                 {searchText.trim() && (
-                  <span className="text-[#2DD4BF]">نتائج البحث الفوري</span>
+                  <span className="text-[#0F766E] dark:text-[#2DD4BF]">نتائج البحث الفوري</span>
                 )}
               </div>
             </div>
           </div>
         </div>
+      </header>
 
-        {/* 3. Filter Controls Strip */}
-        <div className="max-w-6xl mx-auto px-4 pb-2.5 pt-1 flex items-center gap-2 overflow-x-auto no-scrollbar">
-          <button
-            type="button"
-            onClick={() => setLeaderboardOpen(true)}
-            aria-label="المتصدرين"
-            className="min-h-[44px] px-3.5 rounded-2xl bg-[#16161E] border border-[#F5B82E]/25 hover:border-[#F5B82E]/50 text-[#F5B82E] inline-flex items-center gap-1.5 text-xs font-extrabold shrink-0 active:scale-[0.98] transition-all cursor-pointer"
-          >
-            <Trophy className="w-4 h-4" />
-            <span>المتصدرين</span>
-          </button>
+      <main className="max-w-6xl mx-auto px-4 pt-3.5 space-y-4">
+        {/* 2. Single Lightweight Filter & Category Strip (Scrolls naturally, zero sticky crowding) */}
+        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+          <div className="inline-flex items-center gap-1 p-1 rounded-2xl bg-black/[0.045] dark:bg-[#14141B] border border-black/[0.07] dark:border-white/[0.08] shrink-0">
+            {subTabs.map((item) => {
+              const active = mode === 'popular' ? popSubTab === item.id : mySubTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    if (mode === 'popular') {
+                      setPopSubTab(item.id as PopularSubTab);
+                    } else {
+                      setMySubTab(item.id as MySubTab);
+                    }
+                  }}
+                  className={`min-h-[36px] px-3.5 rounded-xl text-xs font-extrabold whitespace-nowrap transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-white text-[#15161D] shadow-sm dark:bg-[#23232E] dark:text-white'
+                      : 'text-[#5C6070] hover:text-[#15161D] dark:text-[#8E8E9B] dark:hover:text-white'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </div>
 
           <button
             type="button"
             onClick={() => setCategoryPickerOpen(true)}
-            className={`min-h-[44px] px-4 rounded-2xl border inline-flex items-center gap-2 text-xs font-extrabold shrink-0 active:scale-[0.98] transition-all cursor-pointer ${
+            className={`min-h-[44px] px-3.5 rounded-2xl border inline-flex items-center gap-1.5 text-xs font-extrabold shrink-0 whitespace-nowrap active:scale-[0.98] transition-colors cursor-pointer ${
               selectedCategory !== 'الكل'
-                ? 'bg-[#2DD4BF]/14 border-[#2DD4BF]/50 text-[#2DD4BF]'
-                : 'bg-[#16161E] border-white/[0.08] text-white/90 hover:border-white/20'
+                ? 'bg-[#0D9488]/10 border-[#0D9488]/40 text-[#0F766E] dark:bg-[#2DD4BF]/14 dark:border-[#2DD4BF]/50 dark:text-[#2DD4BF]'
+                : 'bg-white border-black/[0.08] text-[#2D303A] hover:border-black/20 dark:bg-[#14141B] dark:border-white/[0.08] dark:text-white/90 dark:hover:border-white/20'
             }`}
           >
-            {selectedCategory !== 'الكل' && (
-              <span className="w-1.5 h-1.5 rounded-full bg-[#2DD4BF]" aria-hidden="true" />
-            )}
-            <span>{selectedCategory === 'الكل' ? 'التصنيفات' : selectedCategory}</span>
+            <Filter className="w-3.5 h-3.5 shrink-0" />
+            <span>{selectedCategory === 'الكل' ? 'التصنيف' : selectedCategory}</span>
           </button>
 
-          {mode === 'popular' && (
-            <button
-              type="button"
-              onClick={() => setCountryPickerOpen(true)}
-              className={`min-h-[44px] px-4 rounded-2xl border inline-flex items-center gap-2 text-xs font-extrabold shrink-0 active:scale-[0.98] transition-all cursor-pointer ${
-                selectedCountry !== 'كل الدول'
-                  ? 'bg-[#2DD4BF]/14 border-[#2DD4BF]/50 text-[#2DD4BF]'
-                  : 'bg-[#16161E] border-white/[0.08] text-white/90 hover:border-white/20'
-              }`}
-            >
-              {selectedCountry !== 'كل الدول' && (
-                <span className="w-1.5 h-1.5 rounded-full bg-[#2DD4BF]" aria-hidden="true" />
-              )}
-              <Globe className="w-3.5 h-3.5 text-[#2DD4BF]" />
-              <span>{selectedCountry}</span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => setLeaderboardOpen(true)}
+            aria-label="المتصدرين"
+            className="min-h-[44px] px-3.5 rounded-2xl bg-white dark:bg-[#14141B] border border-[#B47709]/25 hover:border-[#B47709]/45 text-[#92580A] dark:border-[#F5B82E]/25 dark:hover:border-[#F5B82E]/50 dark:text-[#F5B82E] inline-flex items-center gap-1.5 text-xs font-extrabold shrink-0 whitespace-nowrap active:scale-[0.98] transition-colors cursor-pointer"
+          >
+            <Trophy className="w-3.5 h-3.5 shrink-0" />
+            <span>المتصدرين</span>
+          </button>
 
           {hasActiveFilter && (
             <button
               type="button"
               onClick={resetFilters}
-              className="min-h-[44px] px-3.5 rounded-2xl bg-white/[0.06] border border-white/[0.12] hover:bg-white/[0.1] text-[#E4E4EC] inline-flex items-center gap-1.5 text-xs font-bold shrink-0 active:scale-[0.98] transition-all cursor-pointer"
+              className="min-h-[44px] px-3 rounded-2xl bg-black/[0.045] border border-black/[0.09] hover:bg-black/[0.08] text-[#2D303A] dark:bg-white/[0.06] dark:border-white/[0.12] dark:hover:bg-white/[0.1] dark:text-[#E4E4EC] inline-flex items-center gap-1.5 text-xs font-bold shrink-0 whitespace-nowrap active:scale-[0.98] transition-colors cursor-pointer"
             >
-              <RotateCcw className="w-3.5 h-3.5 text-[#2DD4BF]" />
-              <span>إعادة ضبط</span>
+              <RotateCcw className="w-3.5 h-3.5 text-[#0D9488] dark:text-[#2DD4BF]" />
+              <span>مسح</span>
             </button>
           )}
         </div>
-      </header>
 
-      <main className="max-w-6xl mx-auto px-4 pt-4 space-y-4">
-        {/* 4. Interactive Real-Image Hero Banner */}
-        {!searchText.trim() && (
-          <section
-            onMouseEnter={() => setBannerPaused(true)}
-            onMouseLeave={() => setBannerPaused(false)}
-            onTouchStart={(e) => {
-              setBannerPaused(true);
-              bannerTouchXRef.current = e.touches[0].clientX;
-            }}
-            onTouchEnd={(e) => {
-              const startX = bannerTouchXRef.current;
-              bannerTouchXRef.current = null;
-              setBannerPaused(false);
-              if (startX === null) return;
-              const dx = e.changedTouches[0].clientX - startX;
-              if (Math.abs(dx) < 36) return;
-              if (dx < 0) {
-                setBannerIndex((prev) => (prev + 1) % BANNER_SLIDES.length);
-              } else {
-                setBannerIndex((prev) => (prev - 1 + BANNER_SLIDES.length) % BANNER_SLIDES.length);
-              }
-            }}
-            className="relative rounded-[24px] overflow-hidden border border-white/[0.1] h-[176px] sm:h-[212px] bg-[#101017] shadow-[0_14px_34px_rgba(0,0,0,0.45)] select-none"
-          >
-            {/* Crossfading Real Slide Images */}
-            {BANNER_SLIDES.map((slide, idx) => (
-              <img
-                key={slide.id}
-                src={slide.image}
-                alt={slide.title}
-                referrerPolicy="no-referrer"
-                className={`absolute inset-0 w-full h-full object-cover transition-all duration-700 ease-out ${
-                  bannerIndex === idx ? 'opacity-100 scale-[1.01]' : 'opacity-0 scale-105 pointer-events-none'
-                }`}
-              />
-            ))}
-
-            {/* Measured Contrast Scrim */}
-            <div
-              aria-hidden="true"
-              className="absolute inset-0 bg-gradient-to-l from-[#07070A]/95 via-[#07070A]/72 to-[#07070A]/25"
-            />
-            <div
-              aria-hidden="true"
-              className="absolute inset-0 bg-gradient-to-t from-[#07070A]/80 via-transparent to-black/25"
-            />
-
-            {/* Foreground Interactive Content */}
-            <div className="relative z-10 h-full flex flex-col justify-between p-4 sm:p-6">
-              <div className="flex items-center justify-between gap-2">
-                <span
-                  className="text-[11px] sm:text-xs font-black tracking-wide"
-                  style={{ color: activeSlide.accentHex }}
-                >
-                  {activeSlide.kicker}
-                </span>
-
-                {/* Desktop/Mobile Prev-Next Arrows */}
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setBannerIndex((prev) => (prev - 1 + BANNER_SLIDES.length) % BANNER_SLIDES.length)
-                    }
-                    aria-label="الشريحة السابقة"
-                    className="w-10 h-10 rounded-full bg-black/45 hover:bg-black/70 border border-white/15 text-white/90 flex items-center justify-center transition-colors cursor-pointer"
-                  >
-                    <ChevronRight className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setBannerIndex((prev) => (prev + 1) % BANNER_SLIDES.length)}
-                    aria-label="الشريحة التالية"
-                    className="w-10 h-10 rounded-full bg-black/45 hover:bg-black/70 border border-white/15 text-white/90 flex items-center justify-center transition-colors cursor-pointer"
-                  >
-                    <ChevronLeft className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-
-              <div className="max-w-xl">
-                <h2 className="font-display text-lg sm:text-2xl font-black text-white leading-snug text-balance">
-                  {activeSlide.title}
-                </h2>
-                <p className="text-xs sm:text-[13px] text-[#C8C8D4] mt-1 line-clamp-1">
-                  {activeSlide.subtitle}
-                </p>
-              </div>
-
-              <div className="flex items-center justify-between gap-3">
-                <button
-                  type="button"
-                  onClick={() => handleBannerAction(activeSlide)}
-                  className="min-h-[40px] px-4 rounded-xl bg-white/12 hover:bg-white/20 backdrop-blur-md border border-white/20 text-xs font-extrabold text-white inline-flex items-center gap-1.5 active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
-                >
-                  <span>{activeSlide.ctaLabel}</span>
-                  <ChevronLeft className="w-3.5 h-3.5" style={{ color: activeSlide.accentHex }} />
-                </button>
-
-                <div className="flex items-center gap-1" role="tablist" aria-label="شرائح البانر">
-                  {BANNER_SLIDES.map((s, idx) => (
-                    <button
-                      key={s.id}
-                      type="button"
-                      onClick={() => setBannerIndex(idx)}
-                      aria-label={s.kicker}
-                      aria-selected={bannerIndex === idx}
-                      role="tab"
-                      className="min-w-[26px] min-h-[28px] flex items-center justify-center cursor-pointer"
-                    >
-                      <span
-                        className="h-1.5 rounded-full transition-all duration-300"
-                        style={{
-                          width: bannerIndex === idx ? '22px' : '6px',
-                          backgroundColor:
-                            bannerIndex === idx ? activeSlide.accentHex : 'rgba(255,255,255,0.35)',
-                        }}
-                      />
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-          </section>
-        )}
-
-        {/* Sub-Tabs Row */}
-        <div className="overflow-x-auto pb-0.5">
-          {mode === 'my_rooms' ? (
-            <SegmentedTabs
-              accent="surface"
-              value={mySubTab}
-              onChange={setMySubTab}
-              options={[
-                { id: 'following', label: 'أتابع' },
-                { id: 'joined', label: 'انضممت' },
-                { id: 'recent', label: 'مؤخراً' },
-              ]}
-            />
-          ) : (
-            <SegmentedTabs
-              accent="surface"
-              value={popSubTab}
-              onChange={setPopSubTab}
-              options={[
-                { id: 'suggested', label: 'مقترحة' },
-                { id: 'games', label: 'ألعاب' },
-                { id: 'events', label: 'فعاليات' },
-              ]}
-            />
-          )}
-        </div>
-
-        {/* 5. Personal Room Broadcast Card */}
+        {/* 3. Personal Room Quick Broadcast Card (Compact & Immediate) */}
         {myPersonalRoom && (
           <button
             type="button"
             onClick={() => void handleOpenRoom(myPersonalRoom)}
-            className="relative overflow-hidden w-full bg-gradient-to-l from-[#10262A] via-[#131821] to-[#111218] border border-[#2DD4BF]/35 hover:border-[#2DD4BF]/65 rounded-[20px] p-3.5 flex items-center justify-between gap-3 text-right shadow-[0_12px_28px_rgba(45,212,191,0.1)] active:scale-[0.985] transition-all cursor-pointer"
+            className="relative overflow-hidden w-full bg-gradient-to-l from-[#10262A] via-[#131821] to-[#111218] border border-[#2DD4BF]/35 hover:border-[#2DD4BF]/65 rounded-[20px] px-3.5 py-3 flex items-center justify-between gap-3 text-right active:scale-[0.985] transition-all cursor-pointer"
           >
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute top-0 left-6 right-6 h-px bg-gradient-to-r from-transparent via-[#2DD4BF]/50 to-transparent"
-            />
             <div className="flex items-center gap-3 min-w-0 flex-1">
-              <div className="relative w-14 h-14 rounded-2xl overflow-hidden bg-[#1D1D28] border border-[#2DD4BF]/40 flex items-center justify-center shrink-0">
+              <div className="relative w-12 h-12 rounded-2xl overflow-hidden bg-[#1D1D28] border border-[#2DD4BF]/40 flex items-center justify-center shrink-0">
                 {personalCoverUrl && !personalCoverFailed ? (
                   <img
                     src={personalCoverUrl}
                     alt={myPersonalRoom.title}
+                    loading="lazy"
+                    decoding="async"
                     referrerPolicy="no-referrer"
                     onError={() => setPersonalCoverFailed(true)}
                     className="w-full h-full object-cover"
                   />
                 ) : (
-                  <AudioLines className="w-6 h-6 text-[#2DD4BF]" />
+                  <AudioLines className="w-5 h-5 text-[#2DD4BF]" />
                 )}
               </div>
               <div className="min-w-0 flex-1">
-                <p className="font-extrabold text-sm sm:text-base text-white truncate">
+                <p className="font-extrabold text-sm text-white truncate">
                   {formatRoomDisplayTitle(myPersonalRoom.title)}
                 </p>
-                <p className="text-xs text-[#9AB8B4] mt-1 truncate tabular-nums">
+                <p className="text-xs text-[#9AB8B4] mt-0.5 truncate tabular-nums">
                   <span className="text-[#2DD4BF] font-bold">غرفتك الشخصية</span>
                   <span className="mx-1.5 text-white/25" aria-hidden="true">·</span>
                   <span>ID {formatShortRoomId(myPersonalRoom.id)}</span>
                   <span className="mx-1.5 text-white/25" aria-hidden="true">·</span>
-                  <span>{formatNum(myPersonalRoom.memberCount || 0)} متواجد الآن</span>
+                  <span>{formatNum(myPersonalRoom.memberCount || 0)} متواجد</span>
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
-              <span className="min-h-[42px] px-4 rounded-xl lux-teal-gradient text-black text-xs font-black inline-flex items-center gap-1.5 shadow-[0_6px_18px_rgba(45,212,191,0.22)]">
-                <span>ابدأ البث</span>
-                <ChevronLeft className="w-3.5 h-3.5" />
-              </span>
-            </div>
+            <span className="min-h-[40px] px-3.5 rounded-xl lux-teal-gradient text-black text-xs font-black inline-flex items-center gap-1 shrink-0 whitespace-nowrap">
+              <span>ابدأ البث</span>
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </span>
           </button>
         )}
 
-        {/* 6. Room List Section Header + Staggered Responsive Grid + 7. States */}
+        {/* 4. Active Rooms Section IMMEDIATELY Visible Above the Fold */}
         <section className="space-y-3">
-          <div className="flex items-center justify-between px-1">
-            <h2 className="text-sm font-extrabold text-white flex items-center gap-2">
-              <span>{sectionHeading}</span>
-              <span className="text-xs font-bold text-[#8E8E9B] tabular-nums">
-                ({formatNum(filteredRooms.length)})
+          <div className="flex items-center justify-between gap-2 px-0.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <h2 className="text-sm font-extrabold text-[#15161D] dark:text-white truncate">
+                {sectionHeading}
+              </h2>
+              <span className="text-xs font-bold text-[#5C6070] dark:text-[#8E8E9B] tabular-nums shrink-0">
+                {formatNum(filteredRooms.length)}
               </span>
-            </h2>
-            {!loading && !error && (
-              <span className="text-[11px] font-bold text-[#7C7C8A]">
+            </div>
+
+            {quickJoinTarget ? (
+              <button
+                type="button"
+                disabled={joiningId !== null}
+                onClick={() => void handleOpenRoom(quickJoinTarget)}
+                className="min-h-[36px] px-3 rounded-xl bg-[#0D9488]/10 border border-[#0D9488]/30 text-[#0F766E] hover:bg-[#0D9488]/16 dark:bg-[#2DD4BF]/12 dark:border-[#2DD4BF]/35 dark:text-[#2DD4BF] dark:hover:bg-[#2DD4BF]/20 text-xs font-extrabold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <Radio className="w-3.5 h-3.5 shrink-0" />
+                <span>دخول سريع</span>
+              </button>
+            ) : !loading && !error ? (
+              <span className="text-[11px] font-bold text-[#6B7080] dark:text-[#7C7C8A] shrink-0">
                 {mode === 'popular' ? 'مرتبة حسب التفاعل' : 'تحديث مباشر'}
               </span>
-            )}
+            ) : null}
           </div>
 
           {loading ? (
-            /* Skeleton matching RoomCard structure */
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3" aria-hidden="true">
               {Array.from({ length: 6 }).map((_, i) => (
                 <div
@@ -841,7 +821,7 @@ export const RoomsHomeView: React.FC<{
                   className="w-full rounded-[20px] p-3.5 lux-surface flex items-center justify-between gap-3"
                 >
                   <div className="flex items-center gap-3.5 min-w-0 flex-1">
-                    <div className="w-[62px] h-[62px] rounded-2xl fff-skeleton shrink-0" />
+                    <div className="w-[58px] h-[58px] rounded-2xl fff-skeleton shrink-0" />
                     <div className="min-w-0 flex-1 space-y-2">
                       <div className="h-4 w-2/5 rounded-lg fff-skeleton" />
                       <div className="h-3 w-3/4 rounded-lg fff-skeleton" />
@@ -853,13 +833,13 @@ export const RoomsHomeView: React.FC<{
               ))}
             </div>
           ) : error ? (
-            <div className="py-14 px-6 text-center lux-surface rounded-[20px] space-y-3">
-              <div className="w-14 h-14 rounded-2xl bg-[#E5484D]/12 text-[#FB7185] mx-auto flex items-center justify-center">
+            <div className="py-12 px-6 text-center lux-surface rounded-[20px] space-y-3">
+              <div className="w-14 h-14 rounded-2xl bg-[#E5484D]/12 text-[#C82832] dark:text-[#FB7185] mx-auto flex items-center justify-center">
                 <WifiOff className="w-7 h-7" />
               </div>
               <div>
-                <p className="font-extrabold text-sm text-white">تعذّر تحميل الغرف الصوتية</p>
-                <p className="text-xs text-[#8E8E9B] mt-1">
+                <p className="font-extrabold text-sm text-[#15161D] dark:text-white">تعذّر تحميل الغرف الصوتية</p>
+                <p className="text-xs text-[#5C6070] dark:text-[#8E8E9B] mt-1">
                   تحقق من اتصالك بالإنترنت ثم حاول مرة أخرى.
                 </p>
               </div>
@@ -873,44 +853,66 @@ export const RoomsHomeView: React.FC<{
               </SecondaryButton>
             </div>
           ) : filteredRooms.length === 0 ? (
-            <div className="py-14 px-6 text-center lux-surface rounded-[20px] fff-tab-enter">
-              <div className="w-14 h-14 rounded-2xl bg-[#2DD4BF]/12 text-[#2DD4BF] mx-auto mb-3 flex items-center justify-center">
-                <AudioLines className="w-7 h-7" />
+            <div className="space-y-4">
+              <div className="py-12 px-6 text-center lux-surface rounded-[20px] fff-tab-enter">
+                <div className="w-14 h-14 rounded-2xl bg-[#0D9488]/10 text-[#0D9488] dark:bg-[#2DD4BF]/12 dark:text-[#2DD4BF] mx-auto mb-3 flex items-center justify-center">
+                  <AudioLines className="w-7 h-7" />
+                </div>
+                <p className="font-extrabold text-base text-[#15161D] dark:text-white">{emptyStateCopy.title}</p>
+                <p className="text-xs text-[#5C6070] dark:text-[#8E8E9B] mt-1.5 mb-5 max-w-xs mx-auto leading-relaxed">
+                  {emptyStateCopy.hint}
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-2.5">
+                  {hasActiveFilter && (
+                    <SecondaryButton variant="neutral" size="md" onClick={resetFilters}>
+                      <RotateCcw className="w-4 h-4" />
+                      <span>إعادة ضبط</span>
+                    </SecondaryButton>
+                  )}
+                  <GoldButton size="md" onClick={() => setCreateOpen(true)}>
+                    <Plus className="w-4 h-4" />
+                    <span>إنشاء غرفة جديدة</span>
+                  </GoldButton>
+                </div>
               </div>
-              <p className="font-extrabold text-base text-white">{emptyStateCopy.title}</p>
-              <p className="text-xs text-[#8E8E9B] mt-1.5 mb-5 max-w-xs mx-auto leading-relaxed">
-                {emptyStateCopy.hint}
-              </p>
-              <div className="flex flex-wrap items-center justify-center gap-2.5">
-                {hasActiveFilter && (
-                  <SecondaryButton variant="neutral" size="md" onClick={resetFilters}>
-                    <RotateCcw className="w-4 h-4" />
-                    <span>إعادة ضبط</span>
-                  </SecondaryButton>
-                )}
-                <GoldButton size="md" onClick={() => setCreateOpen(true)}>
-                  <Plus className="w-4 h-4" />
-                  <span>إنشاء غرفة جديدة</span>
-                </GoldButton>
-              </div>
+              {renderShowcaseBanner()}
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {filteredRooms.map((room, idx) => (
-                <div
-                  key={room.id}
-                  className="fff-stagger"
-                  style={{ animationDelay: `${Math.min(idx * 35, 280)}ms` }}
-                >
-                  <RoomCard
-                    room={room}
-                    levelNum={roomLevelFor(room.roomXp, room.memberCount)}
-                    isCurrent={activeRoomId === room.id}
-                    disabled={joiningId === room.id}
-                    onClick={() => void handleOpenRoom(room)}
-                  />
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {leadRooms.map((room, idx) => (
+                  <div
+                    key={room.id}
+                    className="fff-stagger"
+                    style={{ animationDelay: `${Math.min(idx * 18, 90)}ms` }}
+                  >
+                    <RoomCard
+                      room={room}
+                      levelNum={roomLevelFor(room.roomXp, room.memberCount)}
+                      isCurrent={activeRoomId === room.id}
+                      disabled={joiningId === room.id}
+                      onClick={() => void handleOpenRoom(room)}
+                    />
+                  </div>
+                ))}
+              </div>
+
+              {!searchText.trim() && renderShowcaseBanner()}
+
+              {restRooms.length > 0 && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {restRooms.map((room) => (
+                    <RoomCard
+                      key={room.id}
+                      room={room}
+                      levelNum={roomLevelFor(room.roomXp, room.memberCount)}
+                      isCurrent={activeRoomId === room.id}
+                      disabled={joiningId === room.id}
+                      onClick={() => void handleOpenRoom(room)}
+                    />
+                  ))}
                 </div>
-              ))}
+              )}
             </div>
           )}
         </section>
@@ -924,16 +926,6 @@ export const RoomsHomeView: React.FC<{
         options={ROOM_CATEGORIES}
         selected={selectedCategory}
         onSelect={setSelectedCategory}
-      />
-
-      <PickerSheet
-        open={countryPickerOpen}
-        onClose={() => setCountryPickerOpen(false)}
-        title="اختر الدولة"
-        subtitle="تصفية الغرف حسب المنطقة"
-        options={COUNTRY_FILTERS}
-        selected={selectedCountry}
-        onSelect={setSelectedCountry}
       />
 
       {/* 8. Create Room Modal with Live Simple Preview */}
@@ -1109,6 +1101,15 @@ export const RoomsHomeView: React.FC<{
         onSelectUser={onOpenUserProfile}
         onSelectRoom={(r) => void handleOpenRoom(r)}
       />
+
+      {canManageApp && (
+        <QuickAdminControlsSheet
+          open={quickAdminOpen}
+          onClose={() => setQuickAdminOpen(false)}
+          actor={profile}
+          initialMode="rooms"
+        />
+      )}
     </div>
   );
 };

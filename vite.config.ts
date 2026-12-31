@@ -27,6 +27,8 @@ export default defineConfig(() => {
           scope: '/',
           lang: 'ar',
           dir: 'rtl',
+          categories: ['social', 'entertainment'],
+          prefer_related_applications: false,
           icons: [
             {
               src: '/pwa-192x192.png',

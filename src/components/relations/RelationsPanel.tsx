@@ -313,12 +313,12 @@ export const RelationsPanel: React.FC<{
               return (
                 <div
                   key={rel.id}
-                  className="rounded-2xl bg-[#16161C] border border-[#EC4899]/35 p-3 flex items-center justify-between gap-2.5"
+                  className="rounded-2xl bg-white dark:bg-[#16161C] border border-[#EC4899]/35 p-3 flex items-center justify-between gap-2.5 shadow-[0_2px_10px_rgba(15,23,42,0.04)] dark:shadow-none"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
                     <KeepsakeArtwork keepsake={ks} level={1} size="sm" sparkleBackdrop={false} />
                     <div className="min-w-0">
-                      <p className="font-extrabold text-sm text-white truncate">{partner.name}</p>
+                      <p className="font-extrabold text-sm text-[#15161D] dark:text-white truncate">{partner.name}</p>
                       <span
                         className="inline-flex mt-0.5 px-2 py-0.5 rounded-full text-[10px] font-black text-white"
                         style={{ background: spec.pillGradient }}

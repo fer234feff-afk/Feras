@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   BarChart2,
   Camera,
@@ -9,11 +9,10 @@ import {
   Film,
   Flag,
   Flame,
-  Gamepad2,
   Gift,
   Hash,
-  LayoutGrid,
   Link2,
+  Loader2,
   Lock,
   LogOut,
   MessageSquare,
@@ -22,6 +21,9 @@ import {
   Pause,
   Pencil,
   Play,
+  Power,
+  Radio,
+  RefreshCw,
   Repeat,
   Search,
   Settings,
@@ -29,17 +31,22 @@ import {
   SkipBack,
   SkipForward,
   Sparkles,
+  Sprout,
+  SunMedium,
   Swords,
   Timer,
   Trash2,
   Upload,
   UserPlus,
   Volume2,
+  VolumeX,
+  X,
+  Youtube,
 } from 'lucide-react';
+import { auth } from '../../firebase';
 import partyImg from '../../assets/images/toptop_party_stage_1796691410908.jpg';
 import type { RoomTrack } from '../../services/localMusicStore';
 import {
-  GameType,
   RoomMember,
   VoiceRoom,
   WalletData,
@@ -53,12 +60,6 @@ import {
   SecondaryButton,
   useToast,
 } from '../ui/LuxUI';
-
-function emitFffEvent(type: string, data: Record<string, unknown> = {}): void {
-  if (typeof window === 'undefined') return;
-  const payload = { type, ...data };
-  window.dispatchEvent(new CustomEvent('fff', { detail: payload }));
-}
 
 export type { RoomTrack };
 
@@ -94,22 +95,38 @@ export const ROOM_VIDEO_CLIPS: RoomVideoItem[] = [
   },
 ];
 
+export function extractYouTubeId(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'youtu.be') {
+      const id = parsed.pathname.split('/').filter(Boolean)[0];
+      return id && /^[a-zA-Z0-9_-]{6,20}$/.test(id) ? id : null;
+    }
+    if (host.includes('youtube.com') || host.includes('youtube-nocookie.com')) {
+      const v = parsed.searchParams.get('v');
+      if (v && /^[a-zA-Z0-9_-]{6,20}$/.test(v)) return v;
+      const segs = parsed.pathname.split('/').filter(Boolean);
+      if (segs.length >= 2 && ['embed', 'shorts', 'live', 'v'].includes(segs[0])) {
+        const id = segs[1];
+        return id && /^[a-zA-Z0-9_-]{6,20}$/.test(id) ? id : null;
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function parseVideoLink(rawUrl: string): { source: string; kind: 'mp4' | 'youtube' } | null {
   const url = rawUrl.trim();
   if (!url) return null;
   try {
     const parsed = new URL(url);
     if (!['http:', 'https:'].includes(parsed.protocol)) return null;
-    if (parsed.hostname.includes('youtube.com')) {
-      const v = parsed.searchParams.get('v');
-      if (v) return { source: `https://www.youtube.com/embed/${v}?autoplay=1`, kind: 'youtube' };
-      if (parsed.pathname.startsWith('/embed/')) {
-        return { source: `https://www.youtube.com${parsed.pathname}?autoplay=1`, kind: 'youtube' };
-      }
-    }
-    if (parsed.hostname === 'youtu.be') {
-      const id = parsed.pathname.replace('/', '').trim();
-      if (id) return { source: `https://www.youtube.com/embed/${id}?autoplay=1`, kind: 'youtube' };
+    const ytId = extractYouTubeId(url);
+    if (ytId) {
+      return { source: `https://www.youtube.com/embed/${ytId}`, kind: 'youtube' };
     }
     return { source: parsed.toString(), kind: 'mp4' };
   } catch {
@@ -124,18 +141,66 @@ export function fmtSec(sec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
+type RoomToolCategory = 'all' | 'play' | 'media' | 'admin';
+
+interface RoomToolItem {
+  id: string;
+  label: string;
+  category: Exclude<RoomToolCategory, 'all'>;
+  icon: React.ReactNode;
+  compactIcon: React.ReactNode;
+  hue: number;
+  modOnly: boolean;
+  hasPermission: boolean;
+  active?: boolean;
+  onRun: () => Promise<void> | void;
+}
+
+const RECENT_TOOLS_STORAGE_KEY = 'fff_recent_room_tools';
+const DEFAULT_RECENT_TOOL_IDS = ['farm_wheel', 'music', 'dice', 'lucky_bag', 'resync', 'fx', 'challenge'];
+
+function loadRecentToolIds(): string[] {
+  if (typeof window === 'undefined') return DEFAULT_RECENT_TOOL_IDS;
+  try {
+    const raw = window.localStorage.getItem(RECENT_TOOLS_STORAGE_KEY);
+    if (!raw) return DEFAULT_RECENT_TOOL_IDS;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return DEFAULT_RECENT_TOOL_IDS;
+    return parsed.filter((id): id is string => typeof id === 'string' && id.trim().length > 0);
+  } catch {
+    return DEFAULT_RECENT_TOOL_IDS;
+  }
+}
+
+function saveRecentToolIds(ids: string[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(RECENT_TOOLS_STORAGE_KEY, JSON.stringify(ids.slice(0, 8)));
+  } catch {
+    // ignore storage failures
+  }
+}
+
 export const RoomToolsSheet: React.FC<{
   open: boolean;
   onClose: () => void;
   isModerator: boolean;
+  canManageMedia?: boolean;
   videoMode: boolean;
   seatsLockedAll?: boolean;
   canLockSeats?: boolean;
   canClearChat?: boolean;
+  handRaisedCount?: number;
+  claimableBagsCount?: number;
+  claimingBag?: boolean;
+  musicPlaying?: boolean;
+  timerActive?: boolean;
   onOpenMusic: () => void;
   onLuckyNumber: () => Promise<void>;
   onRollDice: () => Promise<void>;
   onOpenLuckyBag: () => void;
+  onClaimNextBag?: () => Promise<void> | void;
+  onOpenRaisedHands?: () => void;
   onVideoTool: () => void;
   onOpenReport: () => void;
   onPlayFx: () => Promise<void>;
@@ -145,23 +210,34 @@ export const RoomToolsSheet: React.FC<{
   onStartPk: () => Promise<void>;
   onOpenPoll: () => void;
   onChallenge: () => Promise<void>;
-  onOpenGame: (game: GameType) => void;
   onToggleLockAllSeats?: () => Promise<void>;
   onClearChat?: () => Promise<void>;
   onOpenSettings?: () => void;
   onLeaveRoom?: () => void;
+  onOpenAmbience?: () => void;
+  onOpenFarmGame?: () => void;
+  onResyncRoom?: () => Promise<void>;
+  resyncingRoom?: boolean;
 }> = ({
   open,
   onClose,
   isModerator,
+  canManageMedia,
   videoMode,
   seatsLockedAll = false,
   canLockSeats = false,
   canClearChat = false,
+  handRaisedCount = 0,
+  claimableBagsCount = 0,
+  claimingBag = false,
+  musicPlaying = false,
+  timerActive = false,
   onOpenMusic,
   onLuckyNumber,
   onRollDice,
   onOpenLuckyBag,
+  onClaimNextBag,
+  onOpenRaisedHands,
   onVideoTool,
   onOpenReport,
   onPlayFx,
@@ -171,97 +247,90 @@ export const RoomToolsSheet: React.FC<{
   onStartPk,
   onOpenPoll,
   onChallenge,
-  onOpenGame,
   onToggleLockAllSeats,
   onClearChat,
   onOpenSettings,
   onLeaveRoom,
+  onOpenAmbience,
+  onOpenFarmGame,
+  onResyncRoom,
+  resyncingRoom = false,
 }) => {
+  const [activeCategory, setActiveCategory] = useState<RoomToolCategory>('all');
   const [timerPresetOpen, setTimerPresetOpen] = useState(false);
+  const [recentToolIds, setRecentToolIds] = useState<string[]>(() => loadRecentToolIds());
+  const timerBoxRef = useRef<HTMLDivElement | null>(null);
 
-  const tools = [
+  const canControlMedia = canManageMedia ?? isModerator;
+
+  useEffect(() => {
+    if (!open) {
+      setTimerPresetOpen(false);
+    }
+  }, [open]);
+
+  useEffect(() => {
+    if (timerPresetOpen && timerBoxRef.current) {
+      timerBoxRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [timerPresetOpen]);
+
+  const recordToolUse = (toolId: string) => {
+    setRecentToolIds((prev) => {
+      const next = [toolId, ...prev.filter((id) => id !== toolId)].slice(0, 8);
+      saveRecentToolIds(next);
+      return next;
+    });
+  };
+
+  const handleRunTool = (tool: RoomToolItem) => {
+    recordToolUse(tool.id);
+    void tool.onRun();
+  };
+
+  const tools: RoomToolItem[] = [
+    // التفاعل والألعاب (Play & Interactive)
+    ...(onOpenFarmGame
+      ? [
+          {
+            id: 'farm_wheel',
+            label: 'لعبة المزرعة',
+            category: 'play' as const,
+            icon: <Sprout className="w-6 h-6" />,
+            compactIcon: <Sprout className="w-4 h-4" />,
+            hue: 128,
+            modOnly: false,
+            hasPermission: true,
+            onRun: () => {
+              onClose();
+              onOpenFarmGame();
+            },
+          },
+        ]
+      : []),
     {
       id: 'dice',
       label: 'النرد',
+      category: 'play',
       icon: <Dices className="w-6 h-6" />,
+      compactIcon: <Dices className="w-4 h-4" />,
       hue: 280,
-      modBadge: false,
+      modOnly: false,
+      hasPermission: true,
       onRun: async () => {
         onClose();
         await onRollDice();
       },
     },
     {
-      id: 'ffcat',
-      label: 'ff cat',
-      icon: <span className="text-xl font-black">🐱</span>,
-      hue: 38,
-      modBadge: false,
-      onRun: () => {
-        onClose();
-        emitFffEvent('tool', { name: 'ffcat' });
-      },
-    },
-    {
-      id: 'draw',
-      label: 'القرعة',
-      icon: <Crown className="w-6 h-6" />,
-      hue: 10,
-      modBadge: false,
-      onRun: async () => {
-        onClose();
-        await onRandomDraw();
-      },
-    },
-    {
-      id: 'timer',
-      label: 'مؤقت',
-      icon: <Timer className="w-6 h-6" />,
-      hue: 30,
-      modBadge: !isModerator,
-      onRun: () => {
-        setTimerPresetOpen((v) => !v);
-      },
-    },
-    {
-      id: 'poll',
-      label: 'تصويت',
-      icon: <BarChart2 className="w-6 h-6" />,
-      hue: 260,
-      modBadge: !isModerator,
-      onRun: () => {
-        onClose();
-        onOpenPoll();
-      },
-    },
-    {
-      id: 'music',
-      label: 'الموسيقى',
-      icon: <Music className="w-6 h-6" />,
-      hue: 165,
-      modBadge: false,
-      onRun: () => {
-        onClose();
-        onOpenMusic();
-      },
-    },
-    {
-      id: 'lucky_bag',
-      label: 'كيس الحظ',
-      icon: <Gift className="w-6 h-6" />,
-      hue: 350,
-      modBadge: false,
-      onRun: () => {
-        onClose();
-        onOpenLuckyBag();
-      },
-    },
-    {
       id: 'lucky_num',
       label: 'رقم الحظ',
+      category: 'play',
       icon: <Hash className="w-6 h-6" />,
+      compactIcon: <Hash className="w-4 h-4" />,
       hue: 42,
-      modBadge: false,
+      modOnly: false,
+      hasPermission: true,
       onRun: async () => {
         onClose();
         await onLuckyNumber();
@@ -270,42 +339,55 @@ export const RoomToolsSheet: React.FC<{
     {
       id: 'challenge',
       label: 'صراحة وتحدي',
+      category: 'play',
       icon: <Flame className="w-6 h-6" />,
+      compactIcon: <Flame className="w-4 h-4" />,
       hue: 330,
-      modBadge: false,
+      modOnly: false,
+      hasPermission: true,
       onRun: async () => {
         onClose();
         await onChallenge();
       },
     },
     {
-      id: 'pk',
-      label: 'PK',
-      icon: <Swords className="w-6 h-6" />,
-      hue: 16,
-      modBadge: !isModerator,
+      id: 'draw',
+      label: 'القرعة',
+      category: 'play',
+      icon: <Crown className="w-6 h-6" />,
+      compactIcon: <Crown className="w-4 h-4" />,
+      hue: 10,
+      modOnly: false,
+      hasPermission: true,
       onRun: async () => {
         onClose();
-        await onStartPk();
+        await onRandomDraw();
       },
     },
     {
-      id: 'video',
-      label: videoMode ? 'إدارة الفيديو' : 'الفيديو',
-      icon: <Film className="w-6 h-6" />,
-      hue: 270,
-      modBadge: !isModerator,
+      id: 'lucky_bag',
+      label: 'كيس الحظ',
+      category: 'play',
+      icon: <Gift className="w-6 h-6" />,
+      compactIcon: <Gift className="w-4 h-4" />,
+      hue: 350,
+      modOnly: false,
+      hasPermission: true,
+      active: claimableBagsCount > 0,
       onRun: () => {
         onClose();
-        onVideoTool();
+        onOpenLuckyBag();
       },
     },
     {
       id: 'fx',
       label: 'المؤثرات',
+      category: 'play',
       icon: <Sparkles className="w-6 h-6" />,
+      compactIcon: <Sparkles className="w-4 h-4" />,
       hue: 48,
-      modBadge: false,
+      modOnly: false,
+      hasPermission: true,
       onRun: async () => {
         onClose();
         await onPlayFx();
@@ -314,12 +396,109 @@ export const RoomToolsSheet: React.FC<{
     {
       id: 'event',
       label: 'حدث',
+      category: 'play',
       icon: <Flame className="w-6 h-6" />,
+      compactIcon: <Flame className="w-4 h-4" />,
       hue: 315,
-      modBadge: false,
+      modOnly: false,
+      hasPermission: true,
       onRun: () => {
         onClose();
         onOpenEvent();
+      },
+    },
+
+    // الصوت والعرض (Media & Ambience)
+    {
+      id: 'music',
+      label: 'الموسيقى',
+      category: 'media',
+      icon: <Music className="w-6 h-6" />,
+      compactIcon: <Music className="w-4 h-4" />,
+      hue: 165,
+      modOnly: false,
+      hasPermission: true,
+      active: musicPlaying,
+      onRun: () => {
+        onClose();
+        onOpenMusic();
+      },
+    },
+    ...(onOpenAmbience
+      ? [
+          {
+            id: 'ambience',
+            label: 'الأجواء',
+            category: 'media' as const,
+            icon: <SunMedium className="w-6 h-6" />,
+            compactIcon: <SunMedium className="w-4 h-4" />,
+            hue: 18,
+            modOnly: false,
+            hasPermission: true,
+            onRun: () => {
+              onClose();
+              onOpenAmbience();
+            },
+          },
+        ]
+      : []),
+    {
+      id: 'video',
+      label: videoMode ? 'إدارة الفيديو' : 'الفيديو',
+      category: 'media',
+      icon: <Film className="w-6 h-6" />,
+      compactIcon: <Film className="w-4 h-4" />,
+      hue: 270,
+      modOnly: true,
+      hasPermission: canControlMedia,
+      active: videoMode,
+      onRun: () => {
+        onClose();
+        onVideoTool();
+      },
+    },
+
+    // إدارة الغرفة والأمان (Room Admin & Utilities)
+    {
+      id: 'timer',
+      label: 'مؤقت',
+      category: 'admin',
+      icon: <Timer className="w-6 h-6" />,
+      compactIcon: <Timer className="w-4 h-4" />,
+      hue: 30,
+      modOnly: true,
+      hasPermission: canControlMedia,
+      active: timerActive,
+      onRun: () => {
+        setTimerPresetOpen((v) => !v);
+      },
+    },
+    {
+      id: 'poll',
+      label: 'تصويت',
+      category: 'admin',
+      icon: <BarChart2 className="w-6 h-6" />,
+      compactIcon: <BarChart2 className="w-4 h-4" />,
+      hue: 260,
+      modOnly: true,
+      hasPermission: canControlMedia,
+      onRun: () => {
+        onClose();
+        onOpenPoll();
+      },
+    },
+    {
+      id: 'pk',
+      label: 'PK',
+      category: 'admin',
+      icon: <Swords className="w-6 h-6" />,
+      compactIcon: <Swords className="w-4 h-4" />,
+      hue: 16,
+      modOnly: true,
+      hasPermission: canControlMedia,
+      onRun: async () => {
+        onClose();
+        await onStartPk();
       },
     },
     ...(canLockSeats && onToggleLockAllSeats
@@ -327,9 +506,13 @@ export const RoomToolsSheet: React.FC<{
           {
             id: 'lock',
             label: seatsLockedAll ? 'فتح المقاعد' : 'قفل المقاعد',
+            category: 'admin' as const,
             icon: <Lock className="w-6 h-6" />,
+            compactIcon: <Lock className="w-4 h-4" />,
             hue: 215,
-            modBadge: false,
+            modOnly: true,
+            hasPermission: true,
+            active: seatsLockedAll,
             onRun: async () => {
               onClose();
               await onToggleLockAllSeats();
@@ -342,9 +525,12 @@ export const RoomToolsSheet: React.FC<{
           {
             id: 'trash',
             label: 'مسح الشات',
+            category: 'admin' as const,
             icon: <Trash2 className="w-6 h-6" />,
+            compactIcon: <Trash2 className="w-4 h-4" />,
             hue: 0,
-            modBadge: false,
+            modOnly: true,
+            hasPermission: true,
             onRun: async () => {
               onClose();
               await onClearChat();
@@ -352,12 +538,33 @@ export const RoomToolsSheet: React.FC<{
           },
         ]
       : []),
+    ...(onResyncRoom
+      ? [
+          {
+            id: 'resync',
+            label: resyncingRoom ? 'جاري المزامنة' : 'مزامنة المقاعد',
+            category: 'admin' as const,
+            icon: <RefreshCw className={`w-6 h-6 ${resyncingRoom ? 'animate-spin' : ''}`} />,
+            compactIcon: <RefreshCw className={`w-4 h-4 ${resyncingRoom ? 'animate-spin' : ''}`} />,
+            hue: 174,
+            modOnly: false,
+            hasPermission: true,
+            onRun: async () => {
+              onClose();
+              await onResyncRoom();
+            },
+          },
+        ]
+      : []),
     {
       id: 'problem',
       label: 'بلاغ',
+      category: 'admin',
       icon: <Flag className="w-6 h-6" />,
+      compactIcon: <Flag className="w-4 h-4" />,
       hue: 356,
-      modBadge: false,
+      modOnly: false,
+      hasPermission: true,
       onRun: () => {
         onClose();
         onOpenReport();
@@ -365,12 +572,90 @@ export const RoomToolsSheet: React.FC<{
     },
   ];
 
+  const playTools = tools.filter((t) => t.category === 'play');
+  const mediaTools = tools.filter((t) => t.category === 'media');
+  const adminTools = tools.filter((t) => t.category === 'admin');
+
+  const toolMap = new Map(tools.map((t) => [t.id, t]));
+  const quickTools: RoomToolItem[] = [];
+  const quickCandidateIds = [...recentToolIds, ...DEFAULT_RECENT_TOOL_IDS];
+  for (const id of quickCandidateIds) {
+    if (quickTools.length >= 4) break;
+    const matched = toolMap.get(id);
+    if (!matched) continue;
+    if (quickTools.some((item) => item.id === matched.id)) continue;
+    if (matched.modOnly && !matched.hasPermission) continue;
+    quickTools.push(matched);
+  }
+
+  const categoryTabs: Array<{ id: RoomToolCategory; label: string; count: number }> = [
+    { id: 'all', label: 'الكل', count: tools.length },
+    { id: 'play', label: 'التفاعل والأنشطة', count: playTools.length },
+    { id: 'media', label: 'الصوت والعرض', count: mediaTools.length },
+    { id: 'admin', label: 'الإدارة والأمان', count: adminTools.length },
+  ];
+
+  const hasLiveAlerts =
+    claimableBagsCount > 0 ||
+    (isModerator && handRaisedCount > 0 && Boolean(onOpenRaisedHands));
+
+  const renderToolGrid = (items: RoomToolItem[]) => (
+    <div className="grid grid-cols-4 gap-2">
+      {items.map((tool) => {
+        const isLockedForUser = tool.modOnly && !tool.hasPermission;
+        return (
+          <button
+            key={tool.id}
+            type="button"
+            onClick={() => handleRunTool(tool)}
+            aria-label={tool.modOnly ? `${tool.label} — أداة للمشرفين` : tool.label}
+            className={`relative flex flex-col items-center gap-1.5 py-2 px-1 rounded-2xl transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4AF37]/70 active:scale-95 ${
+              isLockedForUser
+                ? 'bg-white/[0.015] opacity-75 hover:opacity-95 hover:bg-white/[0.04]'
+                : 'hover:bg-white/[0.05]'
+            }`}
+          >
+            {tool.modOnly && (
+              <span
+                className={`absolute top-1 left-1 z-10 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border text-[9px] font-extrabold leading-none ${
+                  isLockedForUser
+                    ? 'bg-[#121118]/90 border-[#D4AF37]/30 text-[#F6E3A1]/90'
+                    : 'bg-[#D4AF37]/18 border-[#D4AF37]/45 text-[#F6E3A1]'
+                }`}
+              >
+                {isLockedForUser ? <Lock className="w-2.5 h-2.5" /> : <Crown className="w-2.5 h-2.5" />}
+                <span>مشرف</span>
+              </span>
+            )}
+            {tool.active && (
+              <span className="absolute top-1 right-1 z-10 px-1.5 py-0.5 rounded-md bg-[#35D39A]/20 border border-[#35D39A]/45 text-[9px] font-extrabold text-[#35D39A] leading-none">
+                نشط
+              </span>
+            )}
+            <div
+              style={{
+                background: `linear-gradient(160deg, hsl(${tool.hue} 65% 60%), hsl(${tool.hue} 60% 36%))`,
+                boxShadow: `0 6px 16px hsl(${tool.hue} 60% 45% / ${isLockedForUser ? '0.2' : '0.32'})`,
+              }}
+              className="w-13 h-13 rounded-[16px] text-white flex items-center justify-center"
+            >
+              {tool.icon}
+            </div>
+            <span className="text-[11px] font-semibold text-white text-center leading-tight line-clamp-2">
+              {tool.label}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+
   return (
     <BottomSheetModal
       open={open}
       onClose={onClose}
       title="الأدوات"
-      subtitle="أدوات التفاعل والموسيقى والألعاب داخل الغرفة"
+      subtitle="اختصارات سريعة وأدوات مصنّفة داخل الغرفة"
       maxWidthClass="md:max-w-xl"
       footer={
         <SecondaryButton variant="neutral" className="w-full" onClick={onClose}>
@@ -379,38 +664,149 @@ export const RoomToolsSheet: React.FC<{
       }
     >
       <div className="space-y-4">
-        <div className="grid grid-cols-4 gap-2.5">
-          {tools.map((tool) => (
-            <button
-              key={tool.id}
-              type="button"
-              onClick={() => void tool.onRun()}
-              className="relative flex flex-col items-center gap-2 py-2 px-1 rounded-2xl hover:bg-white/[0.04] active:scale-95 transition-all cursor-pointer"
-            >
-              {tool.modBadge && (
-                <span className="absolute top-1 left-1 z-10 px-1 rounded bg-black/75 border border-white/15 text-[9px] font-bold text-[#F6E3A1]">
-                  إدارة
-                </span>
+        {/* Top Quick Access Strip (Live Room Alerts + Persisted Frequent Tools) */}
+        <div className="bg-[#1A1822]/90 border border-white/[0.08] rounded-2xl p-2.5 space-y-2.5">
+          <div className="flex items-center justify-between px-0.5">
+            <span className="text-[11px] font-black text-[#F6E3A1] flex items-center gap-1.5">
+              <Sparkles className="w-3.5 h-3.5 text-[#D4AF37]" />
+              <span>وصول سريع</span>
+            </span>
+            <span className="text-[10px] font-semibold text-[#9C98A8]">الأكثر استخداماً بضغطة واحدة</span>
+          </div>
+
+          {hasLiveAlerts && (
+            <div className="flex flex-wrap gap-2">
+              {claimableBagsCount > 0 && (
+                <button
+                  type="button"
+                  disabled={claimingBag}
+                  onClick={async () => {
+                    if (onClaimNextBag) {
+                      onClose();
+                      await onClaimNextBag();
+                    } else {
+                      onClose();
+                      onOpenLuckyBag();
+                    }
+                  }}
+                  className="flex-1 min-w-[140px] min-h-[42px] px-3 py-2 rounded-xl bg-gradient-to-l from-[#D4AF37]/25 to-[#F0516B]/20 border border-[#D4AF37]/50 hover:border-[#F6E3A1] flex items-center justify-between gap-2 text-right transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <span className="text-base leading-none shrink-0">🧧</span>
+                    <span className="text-xs font-black text-[#F6E3A1] truncate">
+                      {claimingBag ? 'جاري فتح كيس الحظ...' : 'استلام كيس الحظ'}
+                    </span>
+                  </span>
+                  <span className="px-1.5 py-0.5 rounded-lg bg-[#D4AF37] text-black text-[10px] font-black tabular-nums shrink-0">
+                    {claimableBagsCount}
+                  </span>
+                </button>
               )}
-              <div
-                style={{
-                  background: `linear-gradient(160deg, hsl(${tool.hue} 65% 60%), hsl(${tool.hue} 60% 36%))`,
-                  boxShadow: `0 6px 18px hsl(${tool.hue} 60% 45% / 0.35)`,
-                }}
-                className="w-14 h-14 rounded-[17px] text-white flex items-center justify-center"
-              >
-                {tool.icon}
-              </div>
-              <span className="text-[11px] font-semibold text-white text-center leading-tight">
-                {tool.label}
-              </span>
-            </button>
-          ))}
+
+              {isModerator && handRaisedCount > 0 && onOpenRaisedHands && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenRaisedHands();
+                  }}
+                  className="flex-1 min-w-[140px] min-h-[42px] px-3 py-2 rounded-xl bg-[#35D39A]/15 border border-[#35D39A]/45 hover:border-[#35D39A] flex items-center justify-between gap-2 text-right transition-colors cursor-pointer"
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <Mic className="w-4 h-4 text-[#35D39A] shrink-0" />
+                    <span className="text-xs font-black text-[#35D39A] truncate">طلبات المايك</span>
+                  </span>
+                  <span className="px-1.5 py-0.5 rounded-lg bg-[#35D39A] text-black text-[10px] font-black tabular-nums shrink-0">
+                    {handRaisedCount}
+                  </span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {quickTools.length > 0 && (
+            <div className="grid grid-cols-4 gap-1.5">
+              {quickTools.map((tool) => (
+                <button
+                  key={`quick_${tool.id}`}
+                  type="button"
+                  onClick={() => handleRunTool(tool)}
+                  className="relative min-h-[42px] px-1.5 py-1.5 rounded-xl bg-[#23202D] hover:bg-[#2B2738] border border-white/[0.08] hover:border-[#D4AF37]/45 flex flex-col items-center justify-center gap-1 text-center transition-all active:scale-95 cursor-pointer"
+                >
+                  {tool.active && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-[#35D39A]"
+                    />
+                  )}
+                  <span
+                    style={{
+                      background: `linear-gradient(160deg, hsl(${tool.hue} 65% 58%), hsl(${tool.hue} 60% 38%))`,
+                    }}
+                    className="w-7 h-7 rounded-lg text-white flex items-center justify-center shrink-0"
+                  >
+                    {tool.compactIcon}
+                  </span>
+                  <span className="text-[10px] font-bold text-[#F2F2F7] leading-tight truncate max-w-full">
+                    {tool.label}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
+        {/* Category Segmented Tabs */}
+        <div
+          role="tablist"
+          aria-label="أقسام الأدوات"
+          className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5"
+        >
+          {categoryTabs.map((tab) => {
+            const isSelected = activeCategory === tab.id;
+            return (
+              <button
+                key={tab.id}
+                role="tab"
+                aria-selected={isSelected}
+                type="button"
+                onClick={() => setActiveCategory(tab.id)}
+                className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-extrabold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  isSelected
+                    ? 'bg-[#D4AF37]/18 border-[#D4AF37]/60 text-[#F6E3A1]'
+                    : 'bg-[#1D1B25] border-white/[0.08] text-[#9C98A8] hover:text-white hover:border-white/20'
+                }`}
+              >
+                <span>{tab.label}</span>
+                <span
+                  className={`px-1.5 py-0.5 rounded-md text-[10px] tabular-nums ${
+                    isSelected ? 'bg-[#D4AF37]/25 text-[#F6E3A1]' : 'bg-white/[0.06] text-[#9C98A8]'
+                  }`}
+                >
+                  {tab.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Inline Timer Duration Selector (shown right below tabs so it never hides off-screen) */}
         {timerPresetOpen && (
-          <div className="bg-[#201E28] border border-[#38BDF8]/35 rounded-2xl p-3 space-y-2">
-            <p className="text-xs font-extrabold text-[#38BDF8]">اختر مدة المؤقت المتزامن للغرفة:</p>
+          <div
+            ref={timerBoxRef}
+            className="bg-[#201E28] border border-[#38BDF8]/40 rounded-2xl p-3 space-y-2.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-extrabold text-[#38BDF8]">اختر مدة المؤقت المتزامن للغرفة:</p>
+              <button
+                type="button"
+                onClick={() => setTimerPresetOpen(false)}
+                aria-label="إغلاق خيارات المؤقت"
+                className="p-1 rounded-lg text-[#9C98A8] hover:text-white hover:bg-white/[0.06] cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
             <div className="grid grid-cols-3 gap-2">
               {[
                 { sec: 60, label: '1 دقيقة' },
@@ -425,7 +821,7 @@ export const RoomToolsSheet: React.FC<{
                     onClose();
                     await onStartTimer(t.sec);
                   }}
-                  className="min-h-[38px] rounded-xl bg-[#15141B] border border-white/10 hover:border-[#38BDF8] text-xs font-black text-white cursor-pointer"
+                  className="min-h-[40px] rounded-xl bg-[#15141B] border border-white/10 hover:border-[#38BDF8] text-xs font-black text-white cursor-pointer"
                 >
                   {t.label}
                 </button>
@@ -434,42 +830,43 @@ export const RoomToolsSheet: React.FC<{
           </div>
         )}
 
-        <div className="pt-2 border-t border-white/[0.08] space-y-2.5">
-          <div className="flex items-center justify-between">
-            <h4 className="text-xs font-black text-[#9C98A8]">الألعاب المصغرة داخل الغرفة</h4>
-            <span className="text-[11px] text-[#35D39A] font-bold inline-flex items-center gap-1">
-              <LayoutGrid className="w-3 h-3" />
-              لا يقطع الصوت
-            </span>
-          </div>
-          <div className="grid grid-cols-2 gap-2.5">
-            {(
-              [
-                { id: 'xo', title: 'تحدي XO أونلاين', sub: '1 ضد 1 مباشر' },
-                { id: 'connect4', title: 'الأربعة في صف', sub: '1 ضد 1 مباشر' },
-                { id: 'ludo', title: 'لودو الملكي', sub: '+350 عملة' },
-                { id: 'domino', title: 'دومينو النخبة', sub: '+300 عملة' },
-                { id: 'uno', title: 'كروت الألوان', sub: '+280 عملة' },
-              ] as const
-            ).map((g) => (
-              <button
-                key={g.id}
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onOpenGame(g.id);
-                }}
-                className="bg-[#201E28] border border-white/[0.08] hover:border-[#D4AF37]/60 rounded-2xl p-3 flex items-center justify-between text-right cursor-pointer"
-              >
-                <div>
-                  <p className="font-extrabold text-sm text-white">{g.title}</p>
-                  <p className="text-[11px] text-[#F6E3A1] font-bold">{g.sub}</p>
-                </div>
-                <Gamepad2 className="w-5 h-5 text-[#D4AF37]" />
-              </button>
-            ))}
-          </div>
-        </div>
+        {/* Categorized Sections */}
+        {(activeCategory === 'all' || activeCategory === 'play') && (
+          <section className="space-y-2">
+            <div className="flex items-center justify-between">
+              <h4 className="text-xs font-black text-[#D4D2DF]">التفاعل والأنشطة الحية</h4>
+              <span className="text-[10px] font-bold text-[#35D39A]">متاحة للجميع</span>
+            </div>
+            {renderToolGrid(playTools)}
+          </section>
+        )}
+
+        {(activeCategory === 'all' || activeCategory === 'media') && (
+          <section
+            className={`space-y-2 ${activeCategory === 'all' ? 'pt-2.5 border-t border-white/[0.08]' : ''}`}
+          >
+            <div className="flex items-center justify-between">
+              <h4 className="text-xs font-black text-[#D4D2DF]">الصوت والعرض البصري</h4>
+              <span className="text-[10px] font-semibold text-[#9C98A8]">موسيقى · أجواء · فيديو</span>
+            </div>
+            {renderToolGrid(mediaTools)}
+          </section>
+        )}
+
+        {(activeCategory === 'all' || activeCategory === 'admin') && (
+          <section
+            className={`space-y-2 ${activeCategory === 'all' ? 'pt-2.5 border-t border-white/[0.08]' : ''}`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h4 className="text-xs font-black text-[#D4D2DF]">أدوات الغرفة والإدارة</h4>
+              <span className="text-[10px] font-bold text-[#F6E3A1] inline-flex items-center gap-1">
+                <Crown className="w-3 h-3 text-[#D4AF37]" />
+                <span>المشرفون مميّزون بشارة</span>
+              </span>
+            </div>
+            {renderToolGrid(adminTools)}
+          </section>
+        )}
 
         {(onOpenSettings || onLeaveRoom) && (
           <div className="pt-2 border-t border-white/[0.08] grid grid-cols-2 gap-2.5">
@@ -528,6 +925,18 @@ export const RoomMusicModal: React.FC<{
   onToggleRepeat: () => void;
   onChangeProgress: (val: number) => void;
   onChangeVolume: (val: number) => void;
+  broadcastState?: {
+    canBroadcast: boolean;
+    lkStatus: string;
+    mediaBroadcastActive: boolean;
+  };
+  syncedState?: {
+    active: boolean;
+    title: string;
+    djName: string;
+    positionSec: number;
+    volume: number;
+  };
 }> = ({
   open,
   onClose,
@@ -551,6 +960,8 @@ export const RoomMusicModal: React.FC<{
   onToggleRepeat,
   onChangeProgress,
   onChangeVolume,
+  broadcastState,
+  syncedState,
 }) => {
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   const term = musicQuery.trim().toLowerCase();
@@ -565,25 +976,102 @@ export const RoomMusicModal: React.FC<{
   return (
     <BottomSheetModal open={open} onClose={onClose} title="الموسيقى" maxWidthClass="md:max-w-xl">
       <div className="space-y-4">
-        <div className="bg-[#1C1C23] border border-white/[0.08] rounded-2xl p-4 space-y-3">
+        {broadcastState && (
+          <div
+            className={`rounded-xl px-3.5 py-2.5 text-[11.5px] font-bold flex items-center gap-2.5 border ${
+              broadcastState.mediaBroadcastActive
+                ? 'bg-[#2DD4BF]/10 border-[#2DD4BF]/30 text-[#5EEAD4]'
+                : broadcastState.canBroadcast && broadcastState.lkStatus === 'connected'
+                  ? 'bg-white/[0.03] border-white/[0.08] text-[#D4D4DC]'
+                  : !broadcastState.canBroadcast
+                    ? 'bg-[#F5B82E]/10 border-[#F5B82E]/30 text-[#F6E3A1]'
+                    : 'bg-white/[0.03] border-white/[0.08] text-[#9A9AA6]'
+            }`}
+          >
+            <Radio
+              className={`w-4 h-4 shrink-0 ${
+                broadcastState.mediaBroadcastActive
+                  ? 'text-[#2DD4BF]'
+                  : !broadcastState.canBroadcast
+                    ? 'text-[#F5B82E]'
+                    : 'text-[#35D39A]'
+              }`}
+            />
+            <span className="truncate leading-snug">
+              {broadcastState.mediaBroadcastActive
+                ? 'بث مباشر متزامن — الجميع على نفس الثانية ونفس مستوى الصوت'
+                : !broadcastState.canBroadcast
+                  ? 'اجلس على مقعد (أو كن مشرفاً) لبث الأغاني لجميع الغرفة'
+                  : broadcastState.lkStatus === 'connected'
+                    ? 'جاهز للبث المتزامن — التوقيت ومستوى الصوت يتزامنان تلقائياً'
+                    : broadcastState.lkStatus === 'unconfigured'
+                      ? 'خادم البث الصوتي غير مفعّل — التشغيل محلي لك فقط'
+                      : 'جاري الاتصال بخادم الصوت للبث الجماعي...'}
+            </span>
+          </div>
+        )}
+
+        {syncedState?.active && !musicPlaying && (
+          <div className="rounded-xl px-3.5 py-2.5 bg-[#11191E] border border-[#2DD4BF]/25 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="w-8 h-8 rounded-lg bg-[#2DD4BF]/15 text-[#5EEAD4] flex items-center justify-center shrink-0">
+                <Music className="w-4 h-4" />
+              </span>
+              <div className="min-w-0">
+                <p className="text-xs font-extrabold text-white truncate">
+                  يعزف الآن: {syncedState.title || 'مقطع موسيقي'}
+                </p>
+                <p className="text-[11px] font-medium text-[#5EEAD4]/90 truncate">
+                  {syncedState.djName ? `بواسطة ${syncedState.djName} · ` : ''}
+                  مزامنة الغرفة
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2.5 shrink-0 text-[11px] font-bold text-[#F6E3A1] tabular-nums">
+              <span className="font-mono">{fmtSec(syncedState.positionSec)}</span>
+              <span className="text-white/25">·</span>
+              <span className="inline-flex items-center gap-1">
+                {syncedState.volume <= 0 ? (
+                  <VolumeX className="w-3.5 h-3.5 text-[#9A9AA6]" />
+                ) : (
+                  <Volume2 className="w-3.5 h-3.5 text-[#5EEAD4]" />
+                )}
+                <span>{syncedState.volume}%</span>
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* Unified Obsidian Player Deck */}
+        <div className="rounded-2xl bg-[radial-gradient(ellipse_at_top_right,rgba(45,212,191,0.12),transparent_62%),linear-gradient(180deg,#181822_0%,#111118_100%)] border border-white/[0.09] shadow-[0_14px_34px_rgba(0,0,0,0.42),inset_0_1px_0_rgba(255,255,255,0.08)] p-4 space-y-3.5">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
-              <div className="w-11 h-11 rounded-2xl lux-teal-gradient text-black flex items-center justify-center shrink-0">
-                <Music className="w-5 h-5" />
+              <div className="relative w-12 h-12 rounded-xl lux-teal-gradient text-black flex items-center justify-center shrink-0 shadow-[0_6px_18px_rgba(45,212,191,0.28)]">
+                {musicPlaying ? (
+                  <span className="inline-flex items-end gap-[3px] h-4" aria-hidden="true">
+                    <span className="w-[3px] h-2 bg-black rounded-full animate-pulse" />
+                    <span className="w-[3px] h-4 bg-black rounded-full animate-pulse [animation-delay:140ms]" />
+                    <span className="w-[3px] h-2.5 bg-black rounded-full animate-pulse [animation-delay:280ms]" />
+                  </span>
+                ) : (
+                  <Music className="w-5 h-5" />
+                )}
               </div>
               <div className="min-w-0">
-                <p className="font-black text-sm text-white truncate">
+                <p className="font-extrabold text-[14.5px] text-white truncate">
                   {currentTrack ? currentTrack.title : 'لا يوجد مقطع قيد التشغيل'}
                 </p>
-                <p className="text-xs text-[#9A9AA6] truncate">
+                <p className="text-xs text-[#9A9AA6] truncate mt-0.5">
                   {currentTrack ? currentTrack.artist : 'أضف ملفات صوتية من جهازك للتشغيل'}
                 </p>
               </div>
             </div>
             {currentTrack && (
-              <span className="text-xs font-bold text-[#2DD4BF] tabular-nums shrink-0">
+              <span className="text-xs font-bold font-mono text-[#5EEAD4] tabular-nums shrink-0">
                 {fmtSec(musicProgress)}
-                {hasDuration ? ` / ${fmtSec(currentTrack.durationSec)}` : ''}
+                {hasDuration ? (
+                  <span className="text-white/45"> / {fmtSec(currentTrack.durationSec)}</span>
+                ) : null}
               </span>
             )}
           </div>
@@ -595,17 +1083,18 @@ export const RoomMusicModal: React.FC<{
               max={currentTrack.durationSec}
               value={Math.min(musicProgress, currentTrack.durationSec)}
               onChange={(e) => onChangeProgress(Number(e.target.value))}
-              className="w-full accent-[#2DD4BF] cursor-pointer"
+              aria-label="تقدم المقطع الصوتي"
+              className="w-full h-1.5 accent-[#2DD4BF] cursor-pointer"
             />
           )}
 
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between pt-0.5">
             <button
               type="button"
               onClick={onToggleShuffle}
               aria-label="تشغيل عشوائي"
-              className={`min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center cursor-pointer ${
-                musicShuffle ? 'text-[#2DD4BF]' : 'text-[#7C7C88]'
+              className={`min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+                musicShuffle ? 'bg-[#2DD4BF]/15 text-[#2DD4BF]' : 'text-[#7C7C88] hover:text-white'
               }`}
             >
               <Shuffle className="w-4 h-4" />
@@ -617,7 +1106,7 @@ export const RoomMusicModal: React.FC<{
                 disabled={tracks.length === 0}
                 onClick={onPrev}
                 aria-label="المقطع السابق"
-                className="min-w-[40px] min-h-[40px] flex items-center justify-center text-white cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+                className="min-w-[42px] min-h-[42px] rounded-xl hover:bg-white/[0.06] flex items-center justify-center text-white transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
               >
                 <SkipForward className="w-5 h-5" />
               </button>
@@ -626,7 +1115,7 @@ export const RoomMusicModal: React.FC<{
                 disabled={tracks.length === 0}
                 onClick={onTogglePlay}
                 aria-label={musicPlaying ? 'إيقاف مؤقت' : 'تشغيل'}
-                className="w-11 h-11 rounded-full lux-teal-gradient text-black flex items-center justify-center shadow cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                className="w-12 h-12 rounded-full lux-teal-gradient text-black flex items-center justify-center shadow-[0_8px_22px_rgba(45,212,191,0.38)] active:scale-95 transition-transform cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 {musicPlaying ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5" />}
               </button>
@@ -635,7 +1124,7 @@ export const RoomMusicModal: React.FC<{
                 disabled={tracks.length === 0}
                 onClick={onNext}
                 aria-label="المقطع التالي"
-                className="min-w-[40px] min-h-[40px] flex items-center justify-center text-white cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+                className="min-w-[42px] min-h-[42px] rounded-xl hover:bg-white/[0.06] flex items-center justify-center text-white transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
               >
                 <SkipBack className="w-5 h-5" />
               </button>
@@ -645,27 +1134,39 @@ export const RoomMusicModal: React.FC<{
               type="button"
               onClick={onToggleRepeat}
               aria-label="تكرار المقطع"
-              className={`min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center cursor-pointer ${
-                musicRepeat ? 'text-[#2DD4BF]' : 'text-[#7C7C88]'
+              className={`min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+                musicRepeat ? 'bg-[#2DD4BF]/15 text-[#2DD4BF]' : 'text-[#7C7C88] hover:text-white'
               }`}
             >
               <Repeat className="w-4 h-4" />
             </button>
           </div>
 
-          <div className="flex items-center gap-2 pt-1">
-            <Volume2 className="w-4 h-4 text-[#9A9AA6] shrink-0" />
-            <input
-              type="range"
-              min={0}
-              max={100}
-              value={musicVolume}
-              onChange={(e) => onChangeVolume(Number(e.target.value))}
-              className="flex-1 accent-[#F5B82E] cursor-pointer"
-            />
-            <span className="text-[11px] font-bold text-[#9A9AA6] w-8 tabular-nums text-left">
-              {musicVolume}%
-            </span>
+          <div className="pt-2.5 border-t border-white/[0.07] space-y-1.5">
+            <div className="flex items-center justify-between text-[11px] font-bold text-[#9A9AA6]">
+              <span>
+                {broadcastState?.canBroadcast
+                  ? 'مستوى الصوت المتزامن للغرفة'
+                  : 'مستوى الصوت في الغرفة'}
+              </span>
+              <span className="tabular-nums font-mono text-[#F6E3A1]">{musicVolume}%</span>
+            </div>
+            <div className="flex items-center gap-2.5">
+              {musicVolume <= 0 ? (
+                <VolumeX className="w-4 h-4 text-[#9A9AA6] shrink-0" />
+              ) : (
+                <Volume2 className="w-4 h-4 text-[#F5B82E] shrink-0" />
+              )}
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={musicVolume}
+                onChange={(e) => onChangeVolume(Number(e.target.value))}
+                aria-label="مستوى صوت الموسيقى"
+                className="flex-1 h-1.5 accent-[#F5B82E] cursor-pointer"
+              />
+            </div>
           </div>
         </div>
 
@@ -689,7 +1190,7 @@ export const RoomMusicModal: React.FC<{
             type="button"
             disabled={addingTracks}
             onClick={() => fileInputRef.current?.click()}
-            className="w-full min-h-[46px] rounded-2xl bg-[#2DD4BF]/15 hover:bg-[#2DD4BF]/25 border border-[#2DD4BF]/40 text-[#2DD4BF] text-sm font-extrabold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+            className="w-full min-h-[46px] rounded-xl bg-[#2DD4BF]/12 hover:bg-[#2DD4BF]/20 border border-[#2DD4BF]/35 text-[#5EEAD4] text-sm font-extrabold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
           >
             <Upload className="w-4 h-4" />
             <span>{addingTracks ? 'جاري إضافة المقاطع...' : 'إضافة موسيقى من الجهاز'}</span>
@@ -698,19 +1199,19 @@ export const RoomMusicModal: React.FC<{
 
         {tracks.length > 0 && (
           <div className="relative">
-            <Search className="w-4 h-4 text-[#7C7C88] absolute right-3.5 top-1/2 -translate-y-1/2" />
+            <Search className="w-4 h-4 text-[#7C7C88] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={musicQuery}
               onChange={(e) => onChangeQuery(e.target.value)}
               placeholder="ابحث في مقاطعك المضافة..."
-              className="w-full min-h-[42px] bg-[#1C1C23] border border-white/[0.08] focus:border-[#2DD4BF] rounded-2xl pr-10 pl-4 text-sm text-white outline-none"
+              className="w-full min-h-[42px] bg-[#14141B] border border-white/[0.09] focus:border-[#2DD4BF]/70 rounded-xl pr-10 pl-4 text-sm text-white placeholder:text-[#7C7C88] outline-none transition-colors"
             />
           </div>
         )}
 
         {tracks.length === 0 ? (
-          <div className="bg-[#1C1C23] border border-white/[0.06] rounded-2xl py-8 px-4 text-center space-y-2">
+          <div className="bg-[#14141B] border border-white/[0.07] rounded-2xl py-8 px-4 text-center space-y-2">
             <Music className="w-8 h-8 text-[#2DD4BF]/70 mx-auto" />
             <p className="text-sm font-bold text-white">لا توجد مقاطع صوتية مضافة بعد</p>
             <p className="text-xs text-[#8E8E9B]">
@@ -722,38 +1223,40 @@ export const RoomMusicModal: React.FC<{
             لا توجد مقاطع مطابقة للبحث.
           </p>
         ) : (
-          <div className="divide-y divide-white/[0.05] max-h-60 overflow-y-auto">
+          <div className="rounded-2xl bg-[#121219] border border-white/[0.07] divide-y divide-white/[0.05] max-h-60 overflow-y-auto">
             {filteredTracks.map((trk) => {
               const isCurrent = currentTrack?.id === trk.id;
               return (
                 <div
                   key={trk.id}
-                  className="py-2 px-1.5 flex items-center justify-between gap-2 hover:bg-white/[0.03] rounded-xl"
+                  className={`px-3 py-2 flex items-center justify-between gap-2 transition-colors ${
+                    isCurrent ? 'bg-[#2DD4BF]/[0.07]' : 'hover:bg-white/[0.03]'
+                  }`}
                 >
                   <button
                     type="button"
                     onClick={() => onSelectTrack(trk)}
-                    className="flex items-center gap-3 min-w-0 flex-1 text-right cursor-pointer py-1"
+                    className="flex items-center gap-3 min-w-0 flex-1 text-right cursor-pointer py-0.5"
                   >
                     <span
-                      className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                        isCurrent ? 'lux-teal-gradient text-black' : 'bg-[#1C1C23] text-[#9A9AA6]'
+                      className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
+                        isCurrent ? 'lux-teal-gradient text-black' : 'bg-white/[0.05] text-[#9A9AA6]'
                       }`}
                     >
                       {isCurrent && musicPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
                     </span>
                     <div className="min-w-0 flex-1">
                       <p
-                        className={`text-sm font-extrabold truncate ${
-                          isCurrent ? 'text-[#2DD4BF]' : 'text-white'
+                        className={`text-[13.5px] font-bold truncate ${
+                          isCurrent ? 'text-[#5EEAD4]' : 'text-white'
                         }`}
                       >
                         {trk.title}
                       </p>
-                      <p className="text-[11px] text-[#7C7C88] truncate">{trk.artist}</p>
+                      <p className="text-[11px] text-[#8E8E9B] truncate">{trk.artist}</p>
                     </div>
                     {trk.durationSec > 0 && (
-                      <span className="text-xs font-bold text-[#9A9AA6] tabular-nums shrink-0">
+                      <span className="text-xs font-medium font-mono text-[#9A9AA6] tabular-nums shrink-0">
                         {fmtSec(trk.durationSec)}
                       </span>
                     )}
@@ -763,7 +1266,7 @@ export const RoomMusicModal: React.FC<{
                     type="button"
                     onClick={() => void onDeleteTrack(trk.id)}
                     aria-label={`حذف ${trk.title}`}
-                    className="w-9 h-9 rounded-xl hover:bg-[#E5484D]/15 text-[#7C7C88] hover:text-[#FB7185] flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+                    className="w-9 h-9 rounded-lg hover:bg-[#E5484D]/15 text-[#7C7C88] hover:text-[#FB7185] flex items-center justify-center shrink-0 transition-colors cursor-pointer"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
@@ -850,6 +1353,26 @@ export const RoomLuckyBagModal: React.FC<{
   );
 };
 
+interface YouTubeBrowseItem {
+  videoId: string;
+  title: string;
+  channel: string;
+  duration: string;
+  views: string;
+  thumbnail: string;
+}
+
+const YOUTUBE_BROWSE_CHIPS: Array<{ label: string; query: string }> = [
+  { label: 'الرائج الآن', query: 'ترند السعودية أغاني وشيلات' },
+  { label: 'شيلات', query: 'شيلات حماسية جديدة' },
+  { label: 'أغاني خليجية', query: 'أغاني خليجية طرب' },
+  { label: 'عود وجلسات', query: 'جلسات عود وطرب' },
+  { label: 'قرآن كريم', query: 'تلاوة قرآن كريم هادئة' },
+  { label: 'مباريات', query: 'أهداف مباريات اليوم' },
+  { label: 'كوميديا', query: 'مقاطع مضحكة عربية' },
+  { label: 'موسيقى هادئة', query: 'موسيقى استرخاء هادئة' },
+];
+
 export const RoomVideoSetupModals: React.FC<{
   videoConfirmOpen: boolean;
   onCloseConfirm: () => void;
@@ -859,6 +1382,9 @@ export const RoomVideoSetupModals: React.FC<{
   addVideoOpen: boolean;
   onCloseAddVideo: () => void;
   onSelectVideo: (video: RoomVideoItem) => Promise<void>;
+  videoMode?: boolean;
+  closingVideo?: boolean;
+  onCloseVideoMode?: () => Promise<void>;
 }> = ({
   videoConfirmOpen,
   onCloseConfirm,
@@ -868,9 +1394,73 @@ export const RoomVideoSetupModals: React.FC<{
   addVideoOpen,
   onCloseAddVideo,
   onSelectVideo,
+  videoMode = false,
+  closingVideo = false,
+  onCloseVideoMode,
 }) => {
+  const [videoTab, setVideoTab] = useState<'youtube' | 'link' | 'presets'>('youtube');
   const [customVideoUrl, setCustomVideoUrl] = useState('');
+  const [ytQuery, setYtQuery] = useState('');
+  const [ytActiveChip, setYtActiveChip] = useState(YOUTUBE_BROWSE_CHIPS[0].query);
+  const [ytResults, setYtResults] = useState<YouTubeBrowseItem[]>([]);
+  const [ytLoading, setYtLoading] = useState(false);
+  const [ytError, setYtError] = useState<string | null>(null);
+  const ytReqIdRef = useRef(0);
   const { showToast } = useToast();
+
+  const runYouTubeSearch = async (searchTerm: string) => {
+    const reqId = ++ytReqIdRef.current;
+    setYtLoading(true);
+    setYtError(null);
+    try {
+      const user = auth.currentUser;
+      let token = user ? await user.getIdToken(false) : null;
+      if (!token) {
+        if (reqId === ytReqIdRef.current) {
+          setYtError('يلزم تسجيل الدخول للبحث في يوتيوب.');
+        }
+        return;
+      }
+
+      const fetchWith = async (bearer: string) =>
+        fetch(`/api/youtube-search?q=${encodeURIComponent(searchTerm)}`, {
+          headers: { Authorization: `Bearer ${bearer}` },
+        });
+
+      let resp = await fetchWith(token);
+      if (resp.status === 401 && user) {
+        token = await user.getIdToken(true);
+        resp = await fetchWith(token);
+      }
+
+      const data = (await resp.json().catch(() => ({}))) as {
+        items?: YouTubeBrowseItem[];
+        error?: string;
+      };
+      if (reqId !== ytReqIdRef.current) return;
+
+      if (!resp.ok) {
+        setYtError(data.error || 'تعذر تحميل نتائج يوتيوب حالياً.');
+        return;
+      }
+      setYtResults(Array.isArray(data.items) ? data.items : []);
+    } catch {
+      if (reqId === ytReqIdRef.current) {
+        setYtError('تعذر الاتصال بخدمة البحث عن يوتيوب.');
+      }
+    } finally {
+      if (reqId === ytReqIdRef.current) {
+        setYtLoading(false);
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (!addVideoOpen) return;
+    if (videoTab === 'youtube' && ytResults.length === 0 && !ytLoading) {
+      void runYouTubeSearch(ytActiveChip);
+    }
+  }, [addVideoOpen, videoTab]);
 
   return (
     <>
@@ -904,83 +1494,276 @@ export const RoomVideoSetupModals: React.FC<{
       <BottomSheetModal
         open={addVideoOpen}
         onClose={onCloseAddVideo}
-        title="إضافة فيديو"
-        subtitle="أدخل رابط يوتيوب/MP4 أو اختر من قائمة الغرفة"
+        title="فتح يوتيوب والفيديو"
+        subtitle="تصفح وابحث في يوتيوب مباشرة أو ألصق رابطاً"
+        maxWidthClass="md:max-w-xl"
         footer={
           <SecondaryButton variant="neutral" className="w-full" onClick={onCloseAddVideo}>
-            إلغاء
+            إغلاق
           </SecondaryButton>
         }
       >
-        <div className="space-y-4">
-          <div className="space-y-2">
-            <p className="text-xs font-extrabold text-[#9A9AA6]">إضافة مقطع (رابط MP4 أو YouTube)</p>
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                const parsed = parseVideoLink(customVideoUrl);
-                if (!parsed) {
-                  showToast('أدخل رابط فيديو أو يوتيوب صالحاً (https://...)', 'error');
-                  return;
-                }
-                await onSelectVideo({
-                  id: `custom_${Date.now()}`,
-                  title: 'مقطع مخصص للغرفة',
-                  source: parsed.source,
-                  kind: parsed.kind,
-                  duration: 'مباشر',
-                });
-                setCustomVideoUrl('');
-                onCloseAddVideo();
-              }}
-              className="flex items-center gap-2"
-            >
-              <div className="relative flex-1">
-                <Link2 className="w-4 h-4 text-[#7C7C88] absolute right-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="url"
-                  value={customVideoUrl}
-                  onChange={(e) => setCustomVideoUrl(e.target.value)}
-                  placeholder="https://youtube.com/... أو رابط mp4"
-                  className="w-full min-h-[42px] bg-[#1C1C23] border border-white/10 focus:border-[#2DD4BF] rounded-2xl pr-9 pl-3 text-xs text-white outline-none"
-                />
+        <div className="space-y-3.5">
+          {videoMode && onCloseVideoMode && (
+            <div className="rounded-xl bg-[#E5484D]/12 border border-[#E5484D]/35 px-3.5 py-2.5 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-xs font-extrabold text-white">وضع الفيديو الجماعي مفعل الآن</p>
+                <p className="text-[11px] text-[#FCA5A5]">يمكنك إيقافه والعودة لمقاعد المايك في أي وقت</p>
               </div>
               <button
-                type="submit"
-                className="min-h-[42px] px-4 rounded-2xl lux-teal-gradient text-black font-black text-xs cursor-pointer"
+                type="button"
+                disabled={closingVideo}
+                onClick={() => void onCloseVideoMode()}
+                className="min-h-[36px] px-3.5 rounded-xl bg-[#E5484D] hover:bg-[#F0516B] text-white text-xs font-black inline-flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer disabled:opacity-50"
               >
-                تشغيل
+                <Power className="w-3.5 h-3.5" />
+                <span>{closingVideo ? 'جاري الإغلاق...' : 'إغلاق الفيديو'}</span>
               </button>
-            </form>
+            </div>
+          )}
+
+          {/* Sleek Segmented Switch */}
+          <div className="grid grid-cols-3 gap-1 bg-white/[0.04] border border-white/[0.08] rounded-xl p-1">
+            {(
+              [
+                { id: 'youtube', label: 'تصفح يوتيوب', icon: <Youtube className="w-3.5 h-3.5 text-[#FF4E45]" /> },
+                { id: 'link', label: 'رابط مباشر', icon: <Link2 className="w-3.5 h-3.5 text-[#2DD4BF]" /> },
+                { id: 'presets', label: 'قائمة الغرفة', icon: <Film className="w-3.5 h-3.5 text-[#F6E3A1]" /> },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setVideoTab(tab.id)}
+                className={`min-h-[38px] rounded-lg text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                  videoTab === tab.id
+                    ? 'bg-[#1D1C26] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.1)]'
+                    : 'text-[#8E8E9B] hover:text-white'
+                }`}
+              >
+                {tab.icon}
+                <span>{tab.label}</span>
+              </button>
+            ))}
           </div>
 
-          <div className="space-y-2">
-            <p className="text-xs font-extrabold text-[#9A9AA6]">قوائم الغرفة</p>
-            <div className="space-y-2">
-              {ROOM_VIDEO_CLIPS.map((clip) => (
+          {videoTab === 'youtube' && (
+            <div className="space-y-3">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const term = ytQuery.trim() || ytActiveChip;
+                  void runYouTubeSearch(term);
+                }}
+                className="flex items-center gap-2"
+              >
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 text-[#7C7C88] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={ytQuery}
+                    onChange={(e) => setYtQuery(e.target.value)}
+                    placeholder="ابحث في يوتيوب بدون رابط... أغاني، شيلات، بودكاست"
+                    className="w-full min-h-[42px] bg-[#14141B] border border-white/[0.1] focus:border-[#FF4E45]/75 rounded-xl pr-10 pl-9 text-xs text-white placeholder:text-[#7C7C88] outline-none transition-colors"
+                  />
+                  {ytQuery && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setYtQuery('');
+                        void runYouTubeSearch(ytActiveChip);
+                      }}
+                      aria-label="مسح البحث"
+                      className="w-7 h-7 rounded-lg flex items-center justify-center absolute left-1.5 top-1/2 -translate-y-1/2 text-[#7C7C88] hover:text-white cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
                 <button
-                  key={clip.id}
-                  type="button"
-                  onClick={async () => {
-                    await onSelectVideo(clip);
-                    onCloseAddVideo();
-                  }}
-                  className="w-full bg-[#1C1C23] border border-white/[0.06] hover:border-[#2DD4BF] rounded-2xl p-3 flex items-center justify-between text-right cursor-pointer"
+                  type="submit"
+                  disabled={ytLoading}
+                  className="min-h-[42px] px-4 rounded-xl bg-[#FF4E45] hover:bg-[#ff5f57] active:scale-95 text-white font-black text-xs shrink-0 shadow-[0_6px_16px_rgba(255,78,69,0.28)] transition-all cursor-pointer disabled:opacity-50"
                 >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <span className="w-9 h-9 rounded-xl bg-[#2DD4BF]/15 text-[#2DD4BF] flex items-center justify-center shrink-0">
-                      <Play className="w-4 h-4" />
-                    </span>
-                    <div className="min-w-0">
-                      <p className="text-sm font-extrabold text-white truncate">{clip.title}</p>
-                      <p className="text-[11px] text-[#7C7C88]">{clip.duration}</p>
-                    </div>
-                  </div>
-                  <span className="text-xs font-black text-[#2DD4BF] shrink-0">عرض</span>
+                  {ytLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : 'بحث'}
                 </button>
-              ))}
+              </form>
+
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                {YOUTUBE_BROWSE_CHIPS.map((chip) => {
+                  const active = !ytQuery.trim() && ytActiveChip === chip.query;
+                  return (
+                    <button
+                      key={chip.label}
+                      type="button"
+                      onClick={() => {
+                        setYtQuery('');
+                        setYtActiveChip(chip.query);
+                        void runYouTubeSearch(chip.query);
+                      }}
+                      className={`min-h-[32px] px-3 rounded-lg text-[11px] font-bold shrink-0 transition-all cursor-pointer ${
+                        active
+                          ? 'bg-[#FF4E45] text-white shadow-[0_4px_12px_rgba(255,78,69,0.28)]'
+                          : 'bg-white/[0.04] border border-white/[0.08] text-[#B6B6C4] hover:text-white hover:bg-white/[0.08]'
+                      }`}
+                    >
+                      {chip.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {ytLoading ? (
+                <div className="rounded-2xl bg-[#121219] border border-white/[0.07] divide-y divide-white/[0.05] overflow-hidden">
+                  {[0, 1, 2, 3].map((row) => (
+                    <div key={row} className="p-2.5 flex items-center gap-3 animate-pulse">
+                      <div className="w-28 sm:w-32 aspect-video rounded-lg bg-white/[0.07] shrink-0" />
+                      <div className="flex-1 space-y-2">
+                        <div className="h-3 bg-white/[0.08] rounded w-4/5" />
+                        <div className="h-2.5 bg-white/[0.05] rounded w-1/2" />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : ytError ? (
+                <div className="bg-[#14141B] border border-[#F0516B]/30 rounded-2xl p-6 text-center space-y-3">
+                  <p className="text-xs font-bold text-[#FFA3B1]">{ytError}</p>
+                  <button
+                    type="button"
+                    onClick={() => void runYouTubeSearch(ytQuery.trim() || ytActiveChip)}
+                    className="min-h-[36px] px-4 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-bold transition-colors cursor-pointer"
+                  >
+                    إعادة المحاولة
+                  </button>
+                </div>
+              ) : ytResults.length === 0 ? (
+                <div className="bg-[#14141B] border border-white/[0.07] rounded-2xl py-8 px-4 text-center space-y-1.5">
+                  <Youtube className="w-8 h-8 text-[#FF4E45]/75 mx-auto" />
+                  <p className="text-xs font-bold text-white">لم يتم العثور على مقاطع مطابقة</p>
+                  <p className="text-[11px] text-[#8E8E9B]">جرّب البحث بكلمة أخرى أو اختر من الأقسام أعلاه.</p>
+                </div>
+              ) : (
+                <div className="rounded-2xl bg-[#121219] border border-white/[0.07] divide-y divide-white/[0.06] max-h-[350px] overflow-y-auto">
+                  {ytResults.map((item) => (
+                    <button
+                      key={item.videoId}
+                      type="button"
+                      onClick={async () => {
+                        await onSelectVideo({
+                          id: `yt_${item.videoId}`,
+                          title: item.title,
+                          source: `https://www.youtube.com/embed/${item.videoId}`,
+                          kind: 'youtube',
+                          duration: item.duration || 'مباشر',
+                        });
+                        onCloseAddVideo();
+                      }}
+                      className="group w-full p-2.5 flex items-center gap-3 text-right hover:bg-white/[0.04] active:bg-white/[0.06] transition-colors cursor-pointer"
+                    >
+                      <div className="relative w-28 sm:w-32 aspect-video rounded-lg overflow-hidden bg-black shrink-0 ring-1 ring-white/[0.08]">
+                        <img
+                          src={item.thumbnail}
+                          alt={item.title}
+                          loading="lazy"
+                          className="w-full h-full object-cover group-hover:scale-[1.04] transition-transform duration-200"
+                        />
+                        {item.duration && (
+                          <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-black/85 text-[10px] font-bold font-mono text-white tabular-nums">
+                            {item.duration}
+                          </span>
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <p className="text-[12.5px] font-bold text-white group-hover:text-[#FDE68A] transition-colors line-clamp-2 leading-snug">
+                          {item.title}
+                        </p>
+                        <p className="text-[11px] font-medium text-[#8E8E9B] truncate">
+                          {item.channel}
+                          {item.views ? ` · ${item.views}` : ''}
+                        </p>
+                      </div>
+                      <span className="w-9 h-9 rounded-full bg-white/[0.05] group-hover:bg-[#FF4E45] text-[#FF6B63] group-hover:text-white flex items-center justify-center shrink-0 transition-all">
+                        <Play className="w-4 h-4" />
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
-          </div>
+          )}
+
+          {videoTab === 'link' && (
+            <div className="rounded-2xl bg-[#121219] border border-white/[0.07] p-4 space-y-3">
+              <p className="text-xs font-bold text-[#B6B6C4]">إضافة مقطع عبر رابط (MP4 أو YouTube)</p>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const parsed = parseVideoLink(customVideoUrl);
+                  if (!parsed) {
+                    showToast('أدخل رابط فيديو أو يوتيوب صالحاً (https://...)', 'error');
+                    return;
+                  }
+                  await onSelectVideo({
+                    id: `custom_${Date.now()}`,
+                    title: 'مقطع مخصص للغرفة',
+                    source: parsed.source,
+                    kind: parsed.kind,
+                    duration: 'مباشر',
+                  });
+                  setCustomVideoUrl('');
+                  onCloseAddVideo();
+                }}
+                className="flex items-center gap-2"
+              >
+                <div className="relative flex-1">
+                  <Link2 className="w-4 h-4 text-[#7C7C88] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="url"
+                    value={customVideoUrl}
+                    onChange={(e) => setCustomVideoUrl(e.target.value)}
+                    placeholder="https://youtube.com/... أو رابط mp4"
+                    className="w-full min-h-[42px] bg-[#181822] border border-white/[0.1] focus:border-[#2DD4BF]/70 rounded-xl pr-10 pl-3 text-xs text-white placeholder:text-[#7C7C88] outline-none transition-colors"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="min-h-[42px] px-4 rounded-xl lux-teal-gradient text-black font-black text-xs shrink-0 active:scale-95 transition-transform cursor-pointer"
+                >
+                  تشغيل
+                </button>
+              </form>
+            </div>
+          )}
+
+          {videoTab === 'presets' && (
+            <div className="space-y-2">
+              <p className="text-xs font-bold text-[#9A9AA6] px-1">مقاطع الغرفة الجاهزة</p>
+              <div className="rounded-2xl bg-[#121219] border border-white/[0.07] divide-y divide-white/[0.06] overflow-hidden">
+                {ROOM_VIDEO_CLIPS.map((clip) => (
+                  <button
+                    key={clip.id}
+                    type="button"
+                    onClick={async () => {
+                      await onSelectVideo(clip);
+                      onCloseAddVideo();
+                    }}
+                    className="group w-full p-3 flex items-center justify-between gap-3 text-right hover:bg-white/[0.04] transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="w-10 h-10 rounded-lg bg-[#2DD4BF]/12 text-[#5EEAD4] group-hover:bg-[#2DD4BF] group-hover:text-black flex items-center justify-center shrink-0 transition-colors">
+                        <Play className="w-4 h-4" />
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-[13.5px] font-bold text-white truncate">{clip.title}</p>
+                        <p className="text-[11px] font-mono text-[#8E8E9B] tabular-nums">{clip.duration}</p>
+                      </div>
+                    </div>
+                    <span className="text-xs font-extrabold text-[#5EEAD4] shrink-0">عرض</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </BottomSheetModal>
     </>
@@ -1031,15 +1814,18 @@ export const RoomInfoModal: React.FC<{
     setCoverFailed(false);
   }, [room.coverUrl, open]);
 
+  const onCloseRef = React.useRef(onClose);
+  onCloseRef.current = onClose;
+
   React.useEffect(() => {
     if (!open) return;
     setFailedMemberIds({});
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') onCloseRef.current();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 

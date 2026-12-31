@@ -12,14 +12,20 @@ import {
   where,
 } from 'firebase/firestore';
 import {
+  ArrowDownLeft,
   ArrowLeft,
+  ArrowUpRight,
   Calendar,
   Check,
   ChevronLeft,
+  Clock,
   Coins,
+  Copy,
   Crown,
   Diamond,
+  Download,
   Eye,
+  EyeOff,
   FileText,
   Flame,
   Gift,
@@ -29,10 +35,13 @@ import {
   MessageSquare,
   Receipt,
   RotateCcw,
+  Search,
   ShieldCheck,
+  ShoppingBag,
   Sparkles,
   Volume2,
   VolumeX,
+  X,
   Zap,
 } from 'lucide-react';
 import { OperationType, db, handleFirestoreError } from '../../firebase';
@@ -49,6 +58,7 @@ import {
 } from '../../services/firestoreService';
 import {
   COIN_PACKS,
+  CoinPack,
   DEFAULT_STORE_ITEMS,
   GiftRecord,
   InventoryItem,
@@ -86,6 +96,109 @@ import {
 } from '../ui/LuxUI';
 
 type TxFilter = 'all' | 'topup' | 'gifts' | 'other';
+type TxDirection = 'all' | 'in' | 'out';
+type GiftFilter = 'all' | 'unclaimed';
+
+function txVisualMeta(type: WalletTransaction['type']): {
+  icon: React.ReactNode;
+  bgClass: string;
+  label: string;
+} {
+  if (type === 'gift_received') {
+    return {
+      icon: <Gift className="w-4 h-4 text-[#F5B82E]" />,
+      bgClass: 'bg-[#F5B82E]/12 border-[#F5B82E]/20',
+      label: 'هدية مستلمة',
+    };
+  }
+  if (type === 'gift_sent') {
+    return {
+      icon: <Gift className="w-4 h-4 text-[#FF8C90]" />,
+      bgClass: 'bg-[#FF8C90]/12 border-[#FF8C90]/20',
+      label: 'هدية مرسلة',
+    };
+  }
+  if (type === 'topup') {
+    return {
+      icon: <Coins className="w-4 h-4 text-[#2DD4BF]" />,
+      bgClass: 'bg-[#2DD4BF]/12 border-[#2DD4BF]/20',
+      label: 'شحن عملات',
+    };
+  }
+  if (type === 'subscription') {
+    return {
+      icon: <Diamond className="w-4 h-4 text-[#2DD4BF]" />,
+      bgClass: 'bg-[#2DD4BF]/12 border-[#2DD4BF]/20',
+      label: 'اشتراك شهري',
+    };
+  }
+  if (type === 'daily_bonus') {
+    return {
+      icon: <Zap className="w-4 h-4 text-[#60A5FA]" />,
+      bgClass: 'bg-[#3B82F6]/12 border-[#3B82F6]/20',
+      label: 'مكافأة الاشتراك',
+    };
+  }
+  if (type === 'daily_checkin') {
+    return {
+      icon: <Calendar className="w-4 h-4 text-[#60A5FA]" />,
+      bgClass: 'bg-[#3B82F6]/12 border-[#3B82F6]/20',
+      label: 'حضور يومي',
+    };
+  }
+  if (type === 'store_purchase') {
+    return {
+      icon: <ShoppingBag className="w-4 h-4 text-[#C084FC]" />,
+      bgClass: 'bg-[#A855F7]/12 border-[#A855F7]/20',
+      label: 'مشتريات المتجر',
+    };
+  }
+  if (type === 'relation_reward') {
+    return {
+      icon: <Sparkles className="w-4 h-4 text-[#F5B82E]" />,
+      bgClass: 'bg-[#F5B82E]/12 border-[#F5B82E]/20',
+      label: 'مكافأة علاقة',
+    };
+  }
+  return {
+    icon: <Flame className="w-4 h-4 text-[#FB923C]" />,
+    bgClass: 'bg-[#FB923C]/12 border-[#FB923C]/20',
+    label: type === 'game_win' ? 'ربح لعبة' : 'مشاركة لعبة',
+  };
+}
+
+function formatFullDateTime(ts: unknown): string {
+  const ms = tsMillis(ts);
+  if (!ms) return 'قيد التحديث';
+  try {
+    return new Date(ms).toLocaleString('ar-SA', {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return formatTimeAgo(ts);
+  }
+}
+
+function packUsdAmount(price: string): number {
+  const n = Number.parseFloat(price.replace(/[^0-9.]/g, ''));
+  return Number.isFinite(n) && n > 0 ? n : 1;
+}
+
+function approxSarLabel(price: string): string {
+  const usd = packUsdAmount(price);
+  const sar = Math.round(usd * 3.75);
+  return `≈ ${formatNum(sar)} ر.س`;
+}
+
+function csvCell(val: string | number): string {
+  const raw = String(val ?? '');
+  const escaped = raw.replace(/"/g, '""');
+  return `"${escaped}"`;
+}
 
 export const WalletModal: React.FC<{
   open: boolean;
@@ -95,37 +208,91 @@ export const WalletModal: React.FC<{
   onOpenSubscription: () => void;
   onOpenLegal: (kind: 'privacy' | 'terms') => void;
   onOpenVip?: () => void;
-}> = ({ open, onClose, profile, wallet, onOpenSubscription, onOpenLegal, onOpenVip }) => {
-  const [page, setPage] = useState<'main' | 'transactions' | 'gifts' | 'faq'>('main');
+  onOpenStore?: () => void;
+}> = ({
+  open,
+  onClose,
+  profile,
+  wallet,
+  onOpenSubscription,
+  onOpenLegal,
+  onOpenVip,
+  onOpenStore,
+}) => {
+  const [page, setPage] = useState<'main' | 'transactions' | 'gifts' | 'faq' | 'pack'>('main');
   const [txFilter, setTxFilter] = useState<TxFilter>('all');
+  const [txDirection, setTxDirection] = useState<TxDirection>('all');
+  const [txSearch, setTxSearch] = useState('');
+  const [giftFilter, setGiftFilter] = useState<GiftFilter>('all');
+  const [giftSearch, setGiftSearch] = useState('');
   const [liveTransactions, setLiveTransactions] = useState<WalletTransaction[]>([]);
   const [olderTransactions, setOlderTransactions] = useState<WalletTransaction[]>([]);
+  const [txLoading, setTxLoading] = useState(true);
   const [hasMoreTx, setHasMoreTx] = useState(false);
   const [loadingMoreTx, setLoadingMoreTx] = useState(false);
   const txCursorRef = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
 
   const [liveGifts, setLiveGifts] = useState<GiftRecord[]>([]);
   const [olderGifts, setOlderGifts] = useState<GiftRecord[]>([]);
+  const [giftsLoading, setGiftsLoading] = useState(true);
   const [hasMoreGifts, setHasMoreGifts] = useState(false);
   const [loadingMoreGifts, setLoadingMoreGifts] = useState(false);
   const giftsCursorRef = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
 
   const [buyingId, setBuyingId] = useState<string | null>(null);
   const [hoveredPackId, setHoveredPackId] = useState<string | null>(null);
+  const [selectedPack, setSelectedPack] = useState<CoinPack | null>(null);
+  const [packServerNotice, setPackServerNotice] = useState<string | null>(null);
+  const [selectedTx, setSelectedTx] = useState<WalletTransaction | null>(null);
+
   const [claimingGiftId, setClaimingGiftId] = useState<string | null>(null);
+  const [claimingDailySub, setClaimingDailySub] = useState(false);
+  const [hideBalance, setHideBalance] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('fff_wallet_hide_balance') === '1';
+    } catch {
+      return false;
+    }
+  });
   const { showToast } = useToast();
+
+  const toggleHideBalance = () => {
+    setHideBalance((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('fff_wallet_hide_balance', next ? '1' : '0');
+      } catch {
+        // ignore storage restrictions
+      }
+      return next;
+    });
+  };
 
   useEffect(() => {
     if (!open) {
       setPage('main');
+      setTxSearch('');
+      setTxFilter('all');
+      setTxDirection('all');
+      setGiftFilter('all');
+      setGiftSearch('');
+      setSelectedPack(null);
+      setPackServerNotice(null);
+      setSelectedTx(null);
       setOlderTransactions([]);
       setOlderGifts([]);
       setHasMoreTx(false);
       setHasMoreGifts(false);
+      setTxLoading(true);
+      setGiftsLoading(true);
       txCursorRef.current = null;
       giftsCursorRef.current = null;
       return;
     }
+
+    setGiftsLoading(true);
+    setTxLoading(true);
+
     const giftsQ = query(
       collection(db, 'gifts'),
       where('recipientId', '==', profile.id),
@@ -138,6 +305,7 @@ export const WalletModal: React.FC<{
         setLiveGifts(
           snap.docs.map((d) => ({ ...(d.data() as Omit<GiftRecord, 'id'>), id: d.id }))
         );
+        setGiftsLoading(false);
         if (!giftsCursorRef.current && snap.docs.length > 0) {
           giftsCursorRef.current = snap.docs[snap.docs.length - 1];
           setHasMoreGifts(snap.docs.length === 25);
@@ -145,25 +313,25 @@ export const WalletModal: React.FC<{
           setHasMoreGifts(false);
         }
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'gifts')
+      (err) => {
+        setGiftsLoading(false);
+        handleFirestoreError(err, OperationType.LIST, 'gifts');
+      }
     );
 
-    if (page !== 'transactions') {
-      return unsubGifts;
-    }
-
-    const q = query(
+    const txQ = query(
       collection(db, 'transactions'),
       where('userId', '==', profile.id),
       orderBy('createdAt', 'desc'),
       limit(25)
     );
     const unsubTx = onSnapshot(
-      q,
+      txQ,
       (snap) => {
         setLiveTransactions(
           snap.docs.map((d) => ({ ...(d.data() as Omit<WalletTransaction, 'id'>), id: d.id }))
         );
+        setTxLoading(false);
         if (!txCursorRef.current && snap.docs.length > 0) {
           txCursorRef.current = snap.docs[snap.docs.length - 1];
           setHasMoreTx(snap.docs.length === 25);
@@ -171,13 +339,17 @@ export const WalletModal: React.FC<{
           setHasMoreTx(false);
         }
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'transactions')
+      (err) => {
+        setTxLoading(false);
+        handleFirestoreError(err, OperationType.LIST, 'transactions');
+      }
     );
+
     return () => {
       unsubGifts();
       unsubTx();
     };
-  }, [open, page, profile.id]);
+  }, [open, profile.id]);
 
   const receivedGifts = useMemo(() => {
     const seen = new Set(liveGifts.map((g) => g.id));
@@ -248,32 +420,75 @@ export const WalletModal: React.FC<{
     [receivedGifts]
   );
 
+  const claimedGiftsCoins = useMemo(
+    () =>
+      receivedGifts
+        .filter((g) => g.claimed)
+        .reduce((acc, g) => acc + Math.max(1, Math.floor(((g.coinCost || 0) * 70) / 100)), 0),
+    [receivedGifts]
+  );
+
+  const visibleGifts = useMemo(() => {
+    const base = giftFilter === 'unclaimed' ? unclaimedGifts : receivedGifts;
+    const q = giftSearch.trim().toLowerCase();
+    if (!q) return base;
+    return base.filter(
+      (g) =>
+        g.giftName.toLowerCase().includes(q) ||
+        g.senderName.toLowerCase().includes(q)
+    );
+  }, [giftFilter, giftSearch, receivedGifts, unclaimedGifts]);
+
   const unclaimedEstimatedCoins = useMemo(
-    () => unclaimedGifts.reduce((acc, g) => acc + Math.max(1, Math.floor((g.coinCost || 0) * 0.7)), 0),
+    () => unclaimedGifts.reduce((acc, g) => acc + Math.max(1, Math.floor(((g.coinCost || 0) * 70) / 100)), 0),
     [unclaimedGifts]
   );
 
   const filteredTx = useMemo(() => {
-    if (txFilter === 'all') return transactions;
-    if (txFilter === 'topup') {
-      return transactions.filter(
-        (t) => t.type === 'topup' || t.type === 'subscription' || t.type === 'daily_bonus'
-      );
-    }
-    if (txFilter === 'gifts') {
-      return transactions.filter((t) => t.type === 'gift_sent' || t.type === 'gift_received');
-    }
-    return transactions.filter(
+    const byCategory =
+      txFilter === 'all'
+        ? transactions
+        : txFilter === 'topup'
+          ? transactions.filter(
+              (t) => t.type === 'topup' || t.type === 'subscription' || t.type === 'daily_bonus'
+            )
+          : txFilter === 'gifts'
+            ? transactions.filter((t) => t.type === 'gift_sent' || t.type === 'gift_received')
+            : transactions.filter(
+                (t) =>
+                  t.type === 'store_purchase' ||
+                  t.type === 'game_win' ||
+                  t.type === 'game_bet' ||
+                  t.type === 'daily_checkin' ||
+                  t.type === 'relation_reward'
+              );
+    const byDirection =
+      txDirection === 'all'
+        ? byCategory
+        : txDirection === 'in'
+          ? byCategory.filter((t) => t.amount >= 0)
+          : byCategory.filter((t) => t.amount < 0);
+    const q = txSearch.trim().toLowerCase();
+    if (!q) return byDirection;
+    return byDirection.filter(
       (t) =>
-        t.type === 'store_purchase' ||
-        t.type === 'game_win' ||
-        t.type === 'game_bet' ||
-        t.type === 'daily_checkin' ||
-        t.type === 'relation_reward'
+        t.title.toLowerCase().includes(q) ||
+        t.details.toLowerCase().includes(q) ||
+        t.id.toLowerCase().includes(q)
     );
-  }, [transactions, txFilter]);
+  }, [transactions, txFilter, txDirection, txSearch]);
 
   const txStats = useMemo(() => {
+    let incoming = 0;
+    let outgoing = 0;
+    for (const t of filteredTx) {
+      if (t.amount >= 0) incoming += t.amount;
+      else outgoing += Math.abs(t.amount);
+    }
+    return { incoming, outgoing, net: incoming - outgoing };
+  }, [filteredTx]);
+
+  const overallCashflow = useMemo(() => {
     let incoming = 0;
     let outgoing = 0;
     for (const t of transactions) {
@@ -289,8 +504,29 @@ export const WalletModal: React.FC<{
     return SUBSCRIPTION_PLANS.find((p) => p.tier === wallet.subscriptionTier) || null;
   }, [wallet]);
 
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const canClaimDailySub = Boolean(activeSub && wallet && wallet.lastDailyClaimDate !== todayStr);
+  const activeSubDaysRemaining =
+    activeSub && wallet?.subscriptionExpiresAtMs
+      ? Math.max(1, Math.ceil((wallet.subscriptionExpiresAtMs - Date.now()) / (24 * 60 * 60 * 1000)))
+      : 0;
+
+  const bestValuePackId = useMemo(() => {
+    let bestId = COIN_PACKS[COIN_PACKS.length - 1]?.productId || '';
+    let bestRate = 0;
+    for (const p of COIN_PACKS) {
+      const rate = p.coins / packUsdAmount(p.price);
+      if (rate > bestRate) {
+        bestRate = rate;
+        bestId = p.productId;
+      }
+    }
+    return bestId;
+  }, []);
+
   const vipPoints = profile.vipPoints || 0;
   const currentVipLevel = vipLevelFor(vipPoints);
+  const maxVipLevel = VIP_LEVELS[VIP_LEVELS.length - 1]?.level ?? 23;
   const nextVipTier = VIP_LEVELS.find((v) => v.level === currentVipLevel + 1) || null;
   const vipFromPoints = currentVipLevel === 0 ? 0 : VIP_LEVELS[currentVipLevel - 1].totalPoints;
   const vipProgressPct = nextVipTier
@@ -299,10 +535,11 @@ export const WalletModal: React.FC<{
         Math.min(100, Math.round(((vipPoints - vipFromPoints) / (nextVipTier.totalPoints - vipFromPoints)) * 100))
       )
     : 100;
-  const hoveredPack = hoveredPackId
-    ? COIN_PACKS.find((p) => p.productId === hoveredPackId) || null
-    : null;
-  const projectedVipPoints = hoveredPack ? vipPoints + hoveredPack.vipBonus : vipPoints;
+
+  const previewPack =
+    selectedPack ||
+    (hoveredPackId ? COIN_PACKS.find((p) => p.productId === hoveredPackId) || null : null);
+  const projectedVipPoints = previewPack ? vipPoints + previewPack.vipBonus : vipPoints;
   const projectedVipLevel = vipLevelFor(projectedVipPoints);
   const projectedVipPct = nextVipTier
     ? Math.max(
@@ -314,18 +551,106 @@ export const WalletModal: React.FC<{
       )
     : 100;
 
-  const handleBuyPack = async (pack: (typeof COIN_PACKS)[number]) => {
+  const handleOpenPackPreview = (pack: CoinPack) => {
+    setSelectedPack(pack);
+    setHoveredPackId(pack.productId);
+    setPackServerNotice(null);
+    setPage('pack');
+  };
+
+  const handleSubmitPackRequest = async (pack: CoinPack) => {
     setBuyingId(pack.productId);
+    setPackServerNotice(null);
     try {
       await buyCoinPack(profile.id, pack);
-      showToast(
-        `تمت إضافة ${formatNum(pack.coins)} عملة تجريبية و+${formatNum(pack.vipBonus)} نقطة VIP!`,
-        'success'
-      );
-    } catch {
-      showToast('تعذر إتمام عملية الشحن.', 'error');
+      showToast('تم إرسال طلب الشحن بنجاح.', 'success');
+      setPackServerNotice('تم توثيق الطلب بنجاح عبر الخادم.');
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'بوابة الدفع الرسمية قيد الربط حالياً. لم يتم تنفيذ أي خصم مالي أو شحن حقيقي.';
+      setPackServerNotice(msg);
+      showToast(msg, 'gold');
     } finally {
       setBuyingId(null);
+    }
+  };
+
+  const handleClaimDailySub = async () => {
+    if (!activeSub || claimingDailySub) return;
+    setClaimingDailySub(true);
+    try {
+      const ok = await claimDailySubBonus(profile.id, activeSub.daily);
+      if (ok) {
+        showToast(`تمت إضافة مكافأة اشتراكك اليومية (+${formatNum(activeSub.daily)} عملة)!`, 'success');
+      } else {
+        showToast('تم استلام مكافأة اليوم مسبقاً أو الاشتراك غير نشط.', 'gold');
+      }
+    } catch {
+      showToast('تعذر استلام المكافأة اليومية الآن.', 'error');
+    } finally {
+      setClaimingDailySub(false);
+    }
+  };
+
+  const handleCopyLedgerSummary = async () => {
+    if (filteredTx.length === 0) return;
+    const lines = [
+      `كشف محفظة FFF KSA — ${profile.displayName} (ID: ${formatPublicId(profile.publicId)})`,
+      `الرصيد الحالي: ${formatNum(wallet?.balance ?? 0)} عملة`,
+      `العمليات المعروضة: ${filteredTx.length} | الوارد: +${formatNum(txStats.incoming)} | المنصرف: -${formatNum(txStats.outgoing)} | الصافي: ${txStats.net >= 0 ? `+${formatNum(txStats.net)}` : formatNum(txStats.net)}`,
+      '---',
+      ...filteredTx.slice(0, 40).map(
+        (t) => `${t.amount >= 0 ? `+${formatNum(t.amount)}` : formatNum(t.amount)} | ${t.title} (${t.details}) | ${formatFullDateTime(t.createdAt)}`
+      ),
+    ];
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      showToast('تم نسخ ملخص المعاملات إلى الحافظة.', 'success');
+    } catch {
+      showToast('تعذر النسخ التلقائي على هذا المتصفح.', 'error');
+    }
+  };
+
+  const handleExportCsv = () => {
+    if (filteredTx.length === 0) return;
+    try {
+      const header = ['المرجع', 'التاريخ', 'النوع', 'العنوان', 'التفاصيل', 'المبلغ'].map(csvCell).join(',');
+      const rows = filteredTx.map((t) =>
+        [
+          t.id,
+          formatFullDateTime(t.createdAt),
+          txVisualMeta(t.type).label,
+          t.title,
+          t.details,
+          t.amount,
+        ]
+          .map(csvCell)
+          .join(',')
+      );
+      const csvContent = `\uFEFF${[header, ...rows].join('\n')}`;
+      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `fff-ksa-wallet-${todayStr}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      showToast('تم تصدير كشف المعاملات بصيغة CSV.', 'success');
+    } catch {
+      showToast('تعذر تصدير الملف على هذا المتصفح؛ يمكنك استخدام نسخ الكشف.', 'error');
+    }
+  };
+
+  const handleCopyTxRef = async (txId: string) => {
+    try {
+      await navigator.clipboard.writeText(txId);
+      showToast('تم نسخ الرقم المرجعي للعملية.', 'success');
+    } catch {
+      showToast('تعذر النسخ التلقائي.', 'error');
     }
   };
 
@@ -369,20 +694,31 @@ export const WalletModal: React.FC<{
         ? 'صندوق الهدايا الواردة'
         : page === 'faq'
           ? 'معلومات الشحن والمحفظة'
-          : 'محفظتي';
+          : page === 'pack'
+            ? 'تفاصيل حزمة الشحن'
+            : 'محفظتي';
   const subtitle =
     page === 'transactions'
-      ? `${transactions.length} عملية مسجلة`
+      ? `${transactions.length} عملية موثقة`
       : page === 'gifts'
-        ? `${unclaimedGifts.length} هدية جاهزة للتحويل إلى رصيد`
+        ? 'تُضاف 70% من قيمة كل هدية تلقائياً إلى رصيدك'
         : page === 'faq'
-          ? 'الشفافية وآلية العمل الحالية'
-          : 'الرصيد، الشحن التجريبي، واستلام عوائد الهدايا';
+          ? 'الأمان والشفافية وآلية عمل المحفظة'
+          : page === 'pack' && selectedPack
+            ? `${formatNum(selectedPack.coins)} عملة · +${formatNum(selectedPack.vipBonus)} VIP`
+            : 'المركز المالي، المكافآت، وسجل المعاملات';
 
   return (
     <PushSubView
       open={open}
-      onClose={page === 'main' ? onClose : () => setPage('main')}
+      onClose={
+        page === 'main'
+          ? onClose
+          : () => {
+              setSelectedTx(null);
+              setPage('main');
+            }
+      }
       title={title}
       subtitle={subtitle}
       headerAction={
@@ -391,18 +727,39 @@ export const WalletModal: React.FC<{
             <button
               type="button"
               onClick={() => setPage('faq')}
-              aria-label="معلومات الشحن"
-              className="min-w-[42px] min-h-[42px] rounded-xl bg-[#1F1F26] border border-white/[0.08] text-[#9A9AA6] hover:text-white flex items-center justify-center cursor-pointer"
+              aria-label="معلومات الشحن والمحفظة"
+              className="min-w-[44px] min-h-[44px] rounded-xl bg-[#1F1F26] border border-white/[0.08] text-[#9A9AA6] hover:text-white flex items-center justify-center cursor-pointer"
             >
               <HelpCircle className="w-5 h-5" />
             </button>
             <button
               type="button"
               onClick={() => setPage('transactions')}
-              className="min-h-[42px] px-3 rounded-xl bg-[#1F1F26] border border-white/[0.08] hover:border-[#2DD4BF]/50 text-[#2DD4BF] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+              className="min-h-[44px] px-3.5 rounded-xl bg-[#1F1F26] border border-white/[0.08] hover:border-[#2DD4BF]/50 text-[#2DD4BF] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Receipt className="w-4 h-4" />
               <span>السجل</span>
+            </button>
+          </div>
+        ) : page === 'transactions' && filteredTx.length > 0 ? (
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              aria-label="تصدير CSV"
+              className="min-h-[44px] px-2.5 sm:px-3 rounded-xl bg-[#1F1F26] border border-white/[0.08] hover:border-[#F5B82E]/50 text-[#F5DE9A] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Download className="w-4 h-4 text-[#F5B82E]" />
+              <span className="hidden sm:inline">CSV</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleCopyLedgerSummary()}
+              aria-label="نسخ ملخص المعاملات"
+              className="min-h-[44px] px-2.5 sm:px-3 rounded-xl bg-[#1F1F26] border border-white/[0.08] hover:border-[#2DD4BF]/50 text-[#E4E4EA] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Copy className="w-4 h-4 text-[#2DD4BF]" />
+              <span>نسخ</span>
             </button>
           </div>
         ) : undefined
@@ -410,58 +767,212 @@ export const WalletModal: React.FC<{
     >
       {page === 'transactions' ? (
         <div className="space-y-4">
-          <div className="grid grid-cols-2 gap-2.5">
-            <div className="bg-[#16161B] border border-[#2DD4BF]/25 rounded-2xl p-3.5">
-              <p className="text-[11px] font-bold text-[#8E8E9B]">إجمالي المضاف</p>
-              <p dir="ltr" className="font-display text-lg font-black text-[#2DD4BF] tabular-nums mt-0.5">
+          <div className="grid grid-cols-3 gap-2">
+            <div className="bg-[#16161B] border border-[#2DD4BF]/22 rounded-2xl p-3">
+              <p className="text-[11px] font-bold text-[#8E8E9B]">الوارد</p>
+              <p dir="ltr" className="font-display text-base sm:text-lg font-black text-[#2DD4BF] tabular-nums mt-0.5 truncate">
                 +{formatNum(txStats.incoming)}
               </p>
             </div>
-            <div className="bg-[#16161B] border border-[#FF8C90]/25 rounded-2xl p-3.5">
-              <p className="text-[11px] font-bold text-[#8E8E9B]">إجمالي المصروف</p>
-              <p dir="ltr" className="font-display text-lg font-black text-[#FF8C90] tabular-nums mt-0.5">
+            <div className="bg-[#16161B] border border-[#FF8C90]/22 rounded-2xl p-3">
+              <p className="text-[11px] font-bold text-[#8E8E9B]">المنصرف</p>
+              <p dir="ltr" className="font-display text-base sm:text-lg font-black text-[#FF8C90] tabular-nums mt-0.5 truncate">
                 -{formatNum(txStats.outgoing)}
+              </p>
+            </div>
+            <div className="bg-[#16161B] border border-white/[0.08] rounded-2xl p-3">
+              <p className="text-[11px] font-bold text-[#8E8E9B]">الصافي</p>
+              <p
+                dir="ltr"
+                className={`font-display text-base sm:text-lg font-black tabular-nums mt-0.5 truncate ${
+                  txStats.net >= 0 ? 'text-white' : 'text-[#FF8C90]'
+                }`}
+              >
+                {txStats.net >= 0 ? `+${formatNum(txStats.net)}` : formatNum(txStats.net)}
               </p>
             </div>
           </div>
 
-          <SegmentedTabs
-            value={txFilter}
-            onChange={setTxFilter}
-            fullWidth
-            options={[
-              { id: 'all', label: 'الكل', badge: transactions.length },
-              { id: 'topup', label: 'الشحن' },
-              { id: 'gifts', label: 'الهدايا' },
-              { id: 'other', label: 'المتجر والألعاب' },
-            ]}
-          />
+          <div className="relative">
+            <Search className="w-4 h-4 text-[#8E8E9B] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="search"
+              value={txSearch}
+              onChange={(e) => setTxSearch(e.target.value)}
+              placeholder="ابحث بالعنوان، التفاصيل، أو رقم العملية..."
+              className="w-full min-h-[44px] pr-10 pl-3 rounded-2xl bg-[#16161B] border border-white/[0.08] focus:border-[#2DD4BF]/60 focus:outline-none text-sm text-white placeholder:text-[#7C7C88]"
+            />
+          </div>
 
-          {filteredTx.length === 0 ? (
-            <div className="py-16 text-center space-y-2 bg-[#16161B] border border-white/[0.06] rounded-3xl">
+          <div className="flex flex-col sm:flex-row gap-2">
+            <div className="flex-1">
+              <SegmentedTabs
+                value={txFilter}
+                onChange={setTxFilter}
+                fullWidth
+                options={[
+                  { id: 'all', label: 'الكل', badge: transactions.length },
+                  { id: 'topup', label: 'الشحن' },
+                  { id: 'gifts', label: 'الهدايا' },
+                  { id: 'other', label: 'المكافآت والمتجر' },
+                ]}
+              />
+            </div>
+            <div className="flex items-center gap-1 p-1 rounded-2xl bg-[#16161B] border border-white/[0.07] shrink-0">
+              {(
+                [
+                  { id: 'all', label: 'الكل' },
+                  { id: 'in', label: 'وارد +' },
+                  { id: 'out', label: 'صادر -' },
+                ] as { id: TxDirection; label: string }[]
+              ).map((d) => (
+                <button
+                  key={d.id}
+                  type="button"
+                  onClick={() => setTxDirection(d.id)}
+                  className={`min-h-[38px] px-3 rounded-xl text-xs font-extrabold transition-colors cursor-pointer ${
+                    txDirection === d.id
+                      ? 'bg-[#252530] text-white'
+                      : 'text-[#8E8E9B] hover:text-white'
+                  }`}
+                >
+                  {d.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {selectedTx && (
+            <div className="rounded-3xl bg-[#16161B] border border-[#2DD4BF]/35 p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Receipt className="w-4 h-4 text-[#2DD4BF] shrink-0" />
+                  <p className="text-sm font-black text-white truncate">إيصال العملية</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedTx(null)}
+                  aria-label="إغلاق الإيصال"
+                  className="min-w-[36px] min-h-[36px] rounded-xl bg-white/[0.06] hover:bg-white/[0.1] text-[#CBD5E1] flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="flex items-baseline justify-between gap-3 border-t border-b border-white/[0.06] py-3">
+                <div>
+                  <p className="text-xs font-bold text-[#8E8E9B]">
+                    {txVisualMeta(selectedTx.type).label}
+                  </p>
+                  <p className="text-sm font-extrabold text-white mt-0.5">{selectedTx.title}</p>
+                </div>
+                <span
+                  dir="ltr"
+                  className={`font-display text-2xl font-black tabular-nums ${
+                    selectedTx.amount >= 0 ? 'text-[#2DD4BF]' : 'text-[#FF8C90]'
+                  }`}
+                >
+                  {selectedTx.amount >= 0
+                    ? `+${formatNum(selectedTx.amount)}`
+                    : formatNum(selectedTx.amount)}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                <div className="space-y-0.5">
+                  <p className="text-[#8E8E9B]">التفاصيل</p>
+                  <p className="text-white font-semibold">{selectedTx.details || '—'}</p>
+                </div>
+                <div className="space-y-0.5">
+                  <p className="text-[#8E8E9B]">التوقيت</p>
+                  <p className="text-white font-semibold">{formatFullDateTime(selectedTx.createdAt)}</p>
+                </div>
+              </div>
+              <div className="flex items-center justify-between gap-2 pt-1 text-xs">
+                <span dir="ltr" className="font-mono text-[11px] text-[#9A9AA6] truncate">
+                  {selectedTx.id}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyTxRef(selectedTx.id)}
+                  className="min-h-[36px] px-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] text-[#2DD4BF] font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>نسخ المرجع</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {txLoading && transactions.length === 0 ? (
+            <div className="bg-[#16161B] border border-white/[0.07] rounded-2xl divide-y divide-white/[0.05]">
+              {[0, 1, 2, 3].map((idx) => (
+                <div key={idx} className="px-4 py-3.5 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                    <div className="w-9 h-9 rounded-xl bg-white/[0.06] shrink-0" />
+                    <div className="space-y-1.5 flex-1">
+                      <div className="h-3.5 w-36 rounded bg-white/[0.07]" />
+                      <div className="h-3 w-24 rounded bg-white/[0.04]" />
+                    </div>
+                  </div>
+                  <div className="h-4 w-16 rounded bg-white/[0.07] shrink-0" />
+                </div>
+              ))}
+            </div>
+          ) : filteredTx.length === 0 ? (
+            <div className="py-14 px-4 text-center space-y-2.5 bg-[#16161B] border border-white/[0.06] rounded-3xl">
               <Receipt className="w-10 h-10 text-[#7C7C88] mx-auto" />
-              <p className="text-sm font-bold text-white">لا توجد معاملات في هذا التصنيف</p>
+              <p className="text-sm font-bold text-white">لا توجد معاملات مطابقة حالياً</p>
+              {(txFilter !== 'all' || txDirection !== 'all' || txSearch.trim().length > 0) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTxFilter('all');
+                    setTxDirection('all');
+                    setTxSearch('');
+                  }}
+                  className="min-h-[40px] px-4 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] text-xs font-extrabold text-[#2DD4BF] cursor-pointer"
+                >
+                  عرض جميع المعاملات
+                </button>
+              )}
             </div>
           ) : (
             <div className="bg-[#16161B] border border-white/[0.07] rounded-2xl divide-y divide-white/[0.05]">
-              {filteredTx.map((t) => (
-                <div key={t.id} className="px-4 py-3.5 flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="font-bold text-sm text-white truncate">{t.title}</p>
-                    <p className="text-xs text-[#8E8E9B] mt-0.5 truncate">
-                      {t.details} · {formatTimeAgo(t.createdAt)}
-                    </p>
-                  </div>
-                  <span
-                    dir="ltr"
-                    className={`font-extrabold text-sm tabular-nums shrink-0 ${
-                      t.amount >= 0 ? 'text-[#2DD4BF]' : 'text-[#FF8C90]'
+              {filteredTx.map((t) => {
+                const visual = txVisualMeta(t.type);
+                const isSelected = selectedTx?.id === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setSelectedTx(isSelected ? null : t)}
+                    className={`w-full px-4 py-3.5 flex items-center justify-between gap-3 text-right transition-colors cursor-pointer ${
+                      isSelected ? 'bg-white/[0.04]' : 'hover:bg-white/[0.02]'
                     }`}
                   >
-                    {t.amount >= 0 ? `+${formatNum(t.amount)}` : formatNum(t.amount)}
-                  </span>
-                </div>
-              ))}
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span
+                        className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${visual.bgClass}`}
+                      >
+                        {visual.icon}
+                      </span>
+                      <div className="min-w-0">
+                        <p className="font-bold text-sm text-white truncate">{t.title}</p>
+                        <p className="text-xs text-[#8E8E9B] mt-0.5 truncate">
+                          {visual.label} · {t.details} · {formatTimeAgo(t.createdAt)}
+                        </p>
+                      </div>
+                    </div>
+                    <span
+                      dir="ltr"
+                      className={`font-extrabold text-sm tabular-nums shrink-0 ${
+                        t.amount >= 0 ? 'text-[#2DD4BF]' : 'text-[#FF8C90]'
+                      }`}
+                    >
+                      {t.amount >= 0 ? `+${formatNum(t.amount)}` : formatNum(t.amount)}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           )}
           {hasMoreTx && (
@@ -481,7 +992,9 @@ export const WalletModal: React.FC<{
           {unclaimedGifts.length > 0 && (
             <div className="rounded-3xl p-4 bg-gradient-to-l from-[#1C1726] via-[#16161B] to-[#1D1810] border border-[#F5B82E]/35 flex items-center justify-between gap-3">
               <div>
-                <p className="text-xs font-extrabold text-[#F5DE9A]">متاح للتحويل الفوري (70%)</p>
+                <p className="text-xs font-extrabold text-[#F5DE9A]">
+                  هدايا قيد الإضافة ({unclaimedGifts.length} هدية)
+                </p>
                 <p className="font-display text-2xl font-black text-white tabular-nums mt-0.5">
                   +{formatNum(unclaimedEstimatedCoins)} عملة
                 </p>
@@ -491,41 +1004,111 @@ export const WalletModal: React.FC<{
                 disabled={claimingGiftId !== null}
                 onClick={() => void handleClaimAllGifts()}
               >
-                {claimingGiftId === 'all' ? 'جاري التحويل...' : 'استلام الكل'}
+                {claimingGiftId === 'all' ? 'جاري الإضافة...' : 'إضافة فورية'}
               </GoldButton>
             </div>
           )}
 
-          {receivedGifts.length === 0 ? (
-            <div className="py-16 text-center space-y-2 bg-[#16161B] border border-white/[0.06] rounded-3xl">
+          <div className="grid grid-cols-2 gap-2.5">
+            <div className="bg-[#16161B] border border-white/[0.07] rounded-2xl p-3.5">
+              <p className="text-[11px] font-bold text-[#8E8E9B]">المُضاف لمحفظتك</p>
+              <p className="font-display text-lg font-black text-[#2DD4BF] tabular-nums mt-0.5">
+                +{formatNum(claimedGiftsCoins)}
+              </p>
+            </div>
+            <div className="bg-[#16161B] border border-white/[0.07] rounded-2xl p-3.5">
+              <p className="text-[11px] font-bold text-[#8E8E9B]">الهدايا المستلمة</p>
+              <p className="font-display text-lg font-black text-[#F5B82E] tabular-nums mt-0.5">
+                {formatNum(receivedGifts.length)}
+              </p>
+            </div>
+          </div>
+
+          <div className="relative">
+            <Search className="w-4 h-4 text-[#8E8E9B] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="search"
+              value={giftSearch}
+              onChange={(e) => setGiftSearch(e.target.value)}
+              placeholder="ابحث باسم الهدية أو المرسل..."
+              className="w-full min-h-[44px] pr-10 pl-3 rounded-2xl bg-[#16161B] border border-white/[0.08] focus:border-[#F5B82E]/60 focus:outline-none text-sm text-white placeholder:text-[#7C7C88]"
+            />
+          </div>
+
+          {unclaimedGifts.length > 0 && (
+            <SegmentedTabs
+              value={giftFilter}
+              onChange={setGiftFilter}
+              fullWidth
+              options={[
+                { id: 'all', label: 'كل الهدايا', badge: receivedGifts.length },
+                { id: 'unclaimed', label: 'قيد الإضافة', badge: unclaimedGifts.length },
+              ]}
+            />
+          )}
+
+          {giftsLoading && receivedGifts.length === 0 ? (
+            <div className="bg-[#16161B] border border-white/[0.07] rounded-2xl divide-y divide-white/[0.05]">
+              {[0, 1, 2].map((idx) => (
+                <div key={idx} className="px-4 py-3.5 flex items-center justify-between gap-3">
+                  <div className="space-y-1.5 flex-1">
+                    <div className="h-3.5 w-32 rounded bg-white/[0.07]" />
+                    <div className="h-3 w-44 rounded bg-white/[0.04]" />
+                  </div>
+                  <div className="h-9 w-20 rounded-xl bg-white/[0.07] shrink-0" />
+                </div>
+              ))}
+            </div>
+          ) : visibleGifts.length === 0 ? (
+            <div className="py-14 px-4 text-center space-y-2.5 bg-[#16161B] border border-white/[0.06] rounded-3xl">
               <Gift className="w-10 h-10 text-[#7C7C88] mx-auto" />
-              <p className="text-sm font-bold text-white">لم تستلم هدايا بعد</p>
-              <p className="text-xs text-[#8E8E9B]">الهدايا المرسلة إليك في الغرف تظهر هنا لتحويل 70% من قيمتها إلى عملات.</p>
+              <p className="text-sm font-bold text-white">
+                {giftSearch.trim()
+                  ? 'لا توجد هدايا مطابقة لبحثك'
+                  : 'لم تستلم هدايا بعد'}
+              </p>
+              <p className="text-xs text-[#8E8E9B]">
+                الهدايا المرسلة إليك في الغرف أو المحادثات تُضاف 70% من قيمتها تلقائياً إلى محفظتك.
+              </p>
+              {(giftFilter === 'unclaimed' || giftSearch.trim().length > 0) && receivedGifts.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGiftFilter('all');
+                    setGiftSearch('');
+                  }}
+                  className="min-h-[40px] px-4 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] text-xs font-extrabold text-[#F5B82E] cursor-pointer"
+                >
+                  عرض كل الهدايا المستلمة
+                </button>
+              )}
             </div>
           ) : (
             <div className="bg-[#16161B] border border-white/[0.07] rounded-2xl divide-y divide-white/[0.05]">
-              {receivedGifts.map((g) => {
-                const payout = Math.max(1, Math.floor((g.coinCost || 0) * 0.7));
+              {visibleGifts.map((g) => {
+                const payout = Math.max(1, Math.floor(((g.coinCost || 0) * 70) / 100));
                 return (
                   <div key={g.id} className="px-4 py-3.5 flex items-center justify-between gap-3">
                     <div className="min-w-0">
-                      <p className="font-extrabold text-sm text-white truncate">{g.giftName}</p>
+                      <p className="font-extrabold text-sm text-white truncate">
+                        {g.giftName}
+                      </p>
                       <p className="text-xs text-[#8E8E9B] mt-0.5 truncate">
                         من {g.senderName} · قيمة {formatNum(g.coinCost)} · {formatTimeAgo(g.createdAt)}
                       </p>
                     </div>
                     {g.claimed ? (
-                      <span className="px-2.5 py-1 rounded-xl bg-white/[0.05] text-[11px] font-bold text-[#8E8E9B] shrink-0">
-                        تم التحويل
+                      <span dir="ltr" className="text-xs font-extrabold text-[#2DD4BF] tabular-nums shrink-0">
+                        +{formatNum(payout)}
                       </span>
                     ) : (
                       <button
                         type="button"
                         disabled={claimingGiftId !== null}
                         onClick={() => void handleClaimSingleGift(g)}
-                        className="min-h-[36px] px-3 rounded-xl lux-teal-gradient text-black font-black text-xs shrink-0 cursor-pointer disabled:opacity-50"
+                        className="min-h-[40px] px-3.5 rounded-xl lux-teal-gradient text-black font-black text-xs shrink-0 cursor-pointer disabled:opacity-50"
                       >
-                        {claimingGiftId === g.id ? '...' : `استلام +${formatNum(payout)}`}
+                        {claimingGiftId === g.id ? '...' : `إضافة +${formatNum(payout)}`}
                       </button>
                     )}
                   </div>
@@ -545,33 +1128,17 @@ export const WalletModal: React.FC<{
             </SecondaryButton>
           )}
         </div>
-      ) : page === 'faq' ? (
-        <div className="bg-[#16161B] border border-white/[0.07] rounded-3xl p-5 space-y-3.5 text-sm text-[#D4D4DC] leading-relaxed">
-          <p className="font-extrabold text-white">شفافية المحفظة والشحن في FFF KSA</p>
-          <p>· تخضع جميع الأرصدة والمعاملات والهدايا لقواعد Firestore الذرية لمنع التلاعب بالأرصدة.</p>
-          <p>· في المرحلة الحالية، حزم الشحن والاشتراكات تعمل كشحن تجريبي مباشر دون خصم مالي حقيقي بانتظار اعتماد مزود الدفع (Apple Pay / Moyasar / Stripe).</p>
-          <p>· عند استلامك أي هدية داخل الغرف، يمكنك تحويل 70% من قيمتها فوراً إلى رصيد عملاتك عبر «صندوق الهدايا الواردة».</p>
-        </div>
-      ) : (
+      ) : page === 'pack' && selectedPack ? (
         <div className="space-y-4">
-          {/* Transparent Sandbox Billing Banner */}
-          <div className="rounded-2xl bg-[#131820] border border-[#2DD4BF]/25 px-4 py-3 flex items-start gap-2.5 text-xs">
-            <ShieldCheck className="w-4 h-4 text-[#2DD4BF] shrink-0 mt-0.5" />
-            <p className="text-[#CBD5E1] leading-relaxed">
-              <strong className="text-[#2DD4BF]">الوضع التجريبي النشط:</strong> حزم الشحن أدناه تضيف عملات ونقاط VIP إلى قاعدة البيانات لاختبار الهدايا والمزايا دون خصم مالي فعلي حتى اعتماد بوابة الدفع.
-            </p>
-          </div>
-
-          {/* Balance Hero + Subscription & Received Gifts Shortcuts */}
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
-            <div className="md:col-span-6 rounded-3xl p-5 bg-[#16161B] border border-[#F5B82E]/25 flex items-center justify-between gap-4">
+          <div className="rounded-3xl bg-gradient-to-br from-[#1C1810] via-[#16161B] to-[#12161B] border border-[#F5B82E]/35 p-5 space-y-4">
+            <div className="flex items-center justify-between gap-4">
               <div className="space-y-1">
-                <p className="text-xs font-extrabold text-[#9A9AA6]">الرصيد الحالي</p>
-                <p className="font-display text-3xl sm:text-4xl font-black text-white tabular-nums">
-                  {formatNum(wallet?.balance ?? 0)}
+                <p className="text-xs font-extrabold text-[#F5DE9A]">حزمة عملات FFF KSA</p>
+                <p className="font-display text-3xl font-black text-white tabular-nums">
+                  {formatNum(selectedPack.coins)} عملة
                 </p>
-                <p className="text-xs text-[#F5B82E] font-bold">
-                  {activeSub ? `اشتراك ${activeSub.name} نشط حالياً` : 'عملة FFF KSA'}
+                <p className="text-xs font-bold text-[#2DD4BF] tabular-nums">
+                  +{formatNum(selectedPack.vipBonus)} نقطة VIP فورية عند التفعيل
                 </p>
               </div>
               <span className="w-14 h-14 rounded-2xl lux-gold-gradient flex items-center justify-center shrink-0 shadow-[0_8px_24px_rgba(245,184,46,0.28)]">
@@ -579,11 +1146,168 @@ export const WalletModal: React.FC<{
               </span>
             </div>
 
-            <div className="md:col-span-6 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-1 gap-2.5">
+            <div className="grid grid-cols-2 gap-3 pt-3 border-t border-white/[0.08] text-xs">
+              <div>
+                <p className="text-[#8E8E9B]">السعر المعتمد</p>
+                <p dir="ltr" className="font-display text-lg font-black text-white tabular-nums mt-0.5 text-right">
+                  $US {selectedPack.price.replace(' $', '')}
+                </p>
+                <p className="text-[11px] text-[#9A9AA6] tabular-nums">
+                  {approxSarLabel(selectedPack.price)} (تقديري)
+                </p>
+              </div>
+              <div>
+                <p className="text-[#8E8E9B]">أثر الترقية المتوقع</p>
+                <p className="font-display text-lg font-black text-[#2DD4BF] tabular-nums mt-0.5">
+                  {projectedVipLevel > currentVipLevel
+                    ? `VIP ${currentVipLevel} ← VIP ${projectedVipLevel}`
+                    : `VIP ${currentVipLevel} (${projectedVipPct}%)`}
+                </p>
+                <p className="text-[11px] text-[#9A9AA6] tabular-nums">
+                  إجمالي النقاط: {formatNum(projectedVipPoints)}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-2xl bg-[#16161B] border border-[#F5B82E]/25 p-4 space-y-2 text-xs leading-relaxed">
+            <div className="flex items-center gap-2 text-[#F5DE9A] font-extrabold">
+              <ShieldCheck className="w-4 h-4 text-[#F5B82E] shrink-0" />
+              <span>جاهزية بوابة الدفع الرسمية</span>
+            </div>
+            <p className="text-[#D4D4DC]">
+              يتم التحقق من جميع عمليات الشحن عبر الخادم مع مفاتيح منع التكرار. بوابة الدفع قيد الربط حالياً؛ عند الضغط على الزر أدناه يتم فحص مسار الخادم بأمان دون خصم أي مبلغ مالي أو إضافة رصيد تجريبي.
+            </p>
+          </div>
+
+          {packServerNotice && (
+            <div className="rounded-2xl bg-[#1F1A12] border border-[#F5B82E]/40 px-4 py-3 text-xs font-bold text-[#F5DE9A] leading-relaxed">
+              {packServerNotice}
+            </div>
+          )}
+
+          <div className="flex flex-col sm:flex-row gap-2.5">
+            <GoldButton
+              size="md"
+              className="flex-1"
+              disabled={buyingId === selectedPack.productId}
+              onClick={() => void handleSubmitPackRequest(selectedPack)}
+            >
+              {buyingId === selectedPack.productId
+                ? 'جاري التحقق عبر الخادم...'
+                : `التحقق وإرسال طلب الشحن ($US ${selectedPack.price.replace(' $', '')})`}
+            </GoldButton>
+            <SecondaryButton
+              variant="neutral"
+              size="md"
+              onClick={() => setPage('main')}
+            >
+              العودة للحزم
+            </SecondaryButton>
+          </div>
+        </div>
+      ) : page === 'faq' ? (
+        <div className="bg-[#16161B] border border-white/[0.07] rounded-3xl p-5 space-y-3.5 text-sm text-[#D4D4DC] leading-relaxed">
+          <div className="flex items-center gap-2 text-white font-extrabold">
+            <ShieldCheck className="w-5 h-5 text-[#2DD4BF] shrink-0" />
+            <span>حماية وشفافية محفظة FFF KSA</span>
+          </div>
+          <p>· تخضع جميع الأرصدة والمعاملات والهدايا ومشتريات المتجر لمعاملات ذرّية وقواعد أمان تمنع التلاعب أو التكرار.</p>
+          <p>· يتم توجيه طلبات الشحن والاشتراكات عبر مسارات الخادم بمفاتيح منع التكرار، وحالياً لا يتم تنفيذ أي خصم أو إضافة رصيد شحن حتى اكتمال ربط بوابة الدفع الرسمية.</p>
+          <p>· عند استلامك أي هدية داخل الغرف أو المحادثات، تُضاف 70% من قيمتها تلقائياً إلى رصيد عملاتك فوراً دون حاجة لاستلامها يدوياً.</p>
+          <p>· سجل المعاملات غير قابل للحذف أو التعديل من جهاز المستخدم، ويمكنك تصديره بصيغة CSV أو نسخ تفاصيل كل إيصال في أي وقت.</p>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {/* Balance Hero + Cashflow Strip & Quick Actions */}
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+            <div className="md:col-span-6 rounded-3xl p-5 bg-gradient-to-br from-[#1A1812] via-[#16161B] to-[#12161B] border border-[#F5B82E]/30 flex flex-col justify-between gap-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="space-y-1 min-w-0">
+                  <div className="flex items-center gap-2">
+                    <p className="text-xs font-extrabold text-[#9A9AA6]">الرصيد المتاح</p>
+                    <button
+                      type="button"
+                      onClick={toggleHideBalance}
+                      aria-label={hideBalance ? 'إظهار الرصيد' : 'إخفاء الرصيد'}
+                      className="min-w-[32px] min-h-[32px] rounded-lg hover:bg-white/[0.06] text-[#9A9AA6] hover:text-white inline-flex items-center justify-center cursor-pointer"
+                    >
+                      {hideBalance ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                  {wallet === null ? (
+                    <div className="h-9 w-36 rounded-xl bg-white/[0.07]" />
+                  ) : (
+                    <p className="font-display text-3xl sm:text-4xl font-black text-white tabular-nums">
+                      {hideBalance ? '••••••' : formatNum(wallet.balance)}
+                    </p>
+                  )}
+                  <p className="text-xs text-[#F5B82E] font-bold truncate">
+                    {activeSub
+                      ? `اشتراك ${activeSub.name} نشط · متبقي ${activeSubDaysRemaining} يوم`
+                      : `معرّف الحساب ${formatPublicId(profile.publicId)} · عملة FFF KSA`}
+                  </p>
+                </div>
+                <span className="w-14 h-14 rounded-2xl lux-gold-gradient flex items-center justify-center shrink-0 shadow-[0_8px_24px_rgba(245,184,46,0.28)]">
+                  <Coins className="w-7 h-7 text-black" />
+                </span>
+              </div>
+
+              {canClaimDailySub && activeSub && (
+                <button
+                  type="button"
+                  disabled={claimingDailySub}
+                  onClick={() => void handleClaimDailySub()}
+                  className="w-full min-h-[44px] px-4 rounded-2xl bg-[#2DD4BF]/15 hover:bg-[#2DD4BF]/24 border border-[#2DD4BF]/45 text-[#2DD4BF] text-xs font-black flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <Zap className="w-4 h-4 shrink-0" />
+                  <span>
+                    {claimingDailySub
+                      ? 'جاري استلام المكافأة...'
+                      : `استلام مكافأة اشتراكك اليومية (+${formatNum(activeSub.daily)} عملة)`}
+                  </span>
+                </button>
+              )}
+
+              <div className="grid grid-cols-3 gap-2 pt-3 border-t border-white/[0.08]">
+                <div className="min-w-0">
+                  <p className="text-[11px] text-[#8E8E9B] flex items-center gap-1">
+                    <ArrowDownLeft className="w-3 h-3 text-[#2DD4BF] shrink-0" />
+                    <span className="truncate">وارد السجل</span>
+                  </p>
+                  <p dir="ltr" className="text-xs sm:text-sm font-black text-[#2DD4BF] tabular-nums mt-0.5 text-right truncate">
+                    {hideBalance ? '••••' : `+${formatNum(overallCashflow.incoming)}`}
+                  </p>
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[11px] text-[#8E8E9B] flex items-center gap-1">
+                    <ArrowUpRight className="w-3 h-3 text-[#FF8C90] shrink-0" />
+                    <span className="truncate">مصروف السجل</span>
+                  </p>
+                  <p dir="ltr" className="text-xs sm:text-sm font-black text-[#FF8C90] tabular-nums mt-0.5 text-right truncate">
+                    {hideBalance ? '••••' : `-${formatNum(overallCashflow.outgoing)}`}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPage('gifts')}
+                  className="min-w-0 text-right cursor-pointer group"
+                >
+                  <p className="text-[11px] text-[#8E8E9B] group-hover:text-white truncate">
+                    أرباح الهدايا
+                  </p>
+                  <p dir="ltr" className="text-xs sm:text-sm font-black text-[#F5B82E] tabular-nums mt-0.5 text-right truncate">
+                    {hideBalance ? '••••' : `+${formatNum(claimedGiftsCoins)}`}
+                  </p>
+                </button>
+              </div>
+            </div>
+
+            <div className="md:col-span-6 grid grid-cols-1 gap-2.5">
               <button
                 type="button"
                 onClick={() => setPage('gifts')}
-                className="bg-[#16161B] border border-white/[0.08] hover:border-[#F5B82E]/45 rounded-2xl px-4 py-3.5 flex items-center justify-between gap-3 text-right cursor-pointer transition-colors"
+                className="min-h-[64px] bg-[#16161B] border border-white/[0.08] hover:border-[#F5B82E]/45 rounded-2xl px-4 py-3 flex items-center justify-between gap-3 text-right cursor-pointer transition-colors"
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <div className="w-10 h-10 rounded-xl bg-[#F5B82E]/15 flex items-center justify-center shrink-0">
@@ -592,42 +1316,69 @@ export const WalletModal: React.FC<{
                   <div className="min-w-0">
                     <p className="font-extrabold text-sm text-white">الهدايا الواردة</p>
                     <p className="text-[11px] text-[#9A9AA6] truncate">
-                      {unclaimedGifts.length > 0
-                        ? `${unclaimedGifts.length} جاهزة (+${formatNum(unclaimedEstimatedCoins)} عملة)`
-                        : `${receivedGifts.length} هدية مستلمة`}
+                      {giftsLoading
+                        ? 'جاري تحديث صندوق الهدايا...'
+                        : receivedGifts.length > 0
+                          ? `${receivedGifts.length} هدية · +${formatNum(claimedGiftsCoins)} أُضيفت لمحفظتك`
+                          : 'تُضاف 70% من الهدايا تلقائياً لرصيدك'}
                     </p>
                   </div>
                 </div>
-                {unclaimedGifts.length > 0 ? (
-                  <span className="px-2 py-0.5 rounded-full bg-[#F5B82E] text-black text-[11px] font-black tabular-nums shrink-0">
-                    {unclaimedGifts.length}
-                  </span>
-                ) : (
-                  <ChevronLeft className="w-4 h-4 text-[#9A9AA6] shrink-0" />
-                )}
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {receivedGifts.length > 0 && (
+                    <span className="text-xs font-black text-[#F5B82E] tabular-nums">
+                      {receivedGifts.length}
+                    </span>
+                  )}
+                  <ChevronLeft className="w-4 h-4 text-[#9A9AA6]" />
+                </div>
               </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onOpenSubscription();
-                }}
-                className="bg-[#16161B] border border-white/[0.08] hover:border-[#2DD4BF]/50 rounded-2xl px-4 py-3.5 flex items-center justify-between gap-3 text-right cursor-pointer transition-colors"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-10 h-10 rounded-xl bg-[#2DD4BF]/15 flex items-center justify-center shrink-0">
-                    <Sparkles className="w-5 h-5 text-[#2DD4BF]" />
+              <div className={`grid gap-2.5 ${onOpenStore ? 'grid-cols-2' : 'grid-cols-1'}`}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenSubscription();
+                  }}
+                  className="min-h-[64px] bg-[#16161B] border border-white/[0.08] hover:border-[#2DD4BF]/50 rounded-2xl px-3.5 py-3 flex items-center justify-between gap-2 text-right cursor-pointer transition-colors"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-[#2DD4BF]/15 flex items-center justify-center shrink-0">
+                      <Sparkles className="w-4 h-4 text-[#2DD4BF]" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="font-extrabold text-xs sm:text-sm text-white truncate">الاشتراك</p>
+                      <p className="text-[11px] text-[#9A9AA6] truncate">
+                        {activeSub ? activeSub.name : 'مزايا يومية'}
+                      </p>
+                    </div>
                   </div>
-                  <div className="min-w-0">
-                    <p className="font-extrabold text-sm text-white">الاشتراك الشهري</p>
-                    <p className="text-[11px] text-[#9A9AA6] truncate">
-                      {activeSub ? `الباقة: ${activeSub.name}` : 'رصيد فوري ويومي بقيمة مضاعفة'}
-                    </p>
-                  </div>
-                </div>
-                <ChevronLeft className="w-4 h-4 text-[#9A9AA6] shrink-0" />
-              </button>
+                  <ChevronLeft className="w-4 h-4 text-[#9A9AA6] shrink-0" />
+                </button>
+
+                {onOpenStore && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenStore();
+                    }}
+                    className="min-h-[64px] bg-[#16161B] border border-white/[0.08] hover:border-[#C084FC]/50 rounded-2xl px-3.5 py-3 flex items-center justify-between gap-2 text-right cursor-pointer transition-colors"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-[#A855F7]/15 flex items-center justify-center shrink-0">
+                        <ShoppingBag className="w-4 h-4 text-[#C084FC]" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="font-extrabold text-xs sm:text-sm text-white truncate">المتجر</p>
+                        <p className="text-[11px] text-[#9A9AA6] truncate">الإطارات والدخوليات</p>
+                      </div>
+                    </div>
+                    <ChevronLeft className="w-4 h-4 text-[#9A9AA6] shrink-0" />
+                  </button>
+                )}
+              </div>
             </div>
           </div>
 
@@ -646,7 +1397,7 @@ export const WalletModal: React.FC<{
                   <p className="text-xs font-black text-white">
                     {nextVipTier
                       ? `التقدم نحو VIP ${nextVipTier.level}`
-                      : 'وصلت لأعلى مستوى VIP (21)'}
+                      : `وصلت لأعلى مستوى VIP (${maxVipLevel})`}
                   </p>
                   <p className="text-[11px] text-[#9A9AA6] tabular-nums">
                     {formatNum(vipPoints)}
@@ -664,7 +1415,7 @@ export const WalletModal: React.FC<{
                       onClose();
                       onOpenVip();
                     }}
-                    className="min-h-[32px] px-2.5 rounded-xl bg-[#F5B82E]/14 border border-[#F5B82E]/35 text-[#F5DE9A] text-[11px] font-extrabold hover:bg-[#F5B82E]/22 transition-colors cursor-pointer"
+                    className="min-h-[36px] px-3 rounded-xl bg-[#F5B82E]/14 border border-[#F5B82E]/35 text-[#F5DE9A] text-[11px] font-extrabold hover:bg-[#F5B82E]/22 transition-colors cursor-pointer"
                   >
                     مزايا VIP
                   </button>
@@ -673,7 +1424,7 @@ export const WalletModal: React.FC<{
             </div>
 
             <div className="relative w-full h-2.5 rounded-full bg-[#09090D] border border-white/[0.06] overflow-hidden">
-              {hoveredPack && nextVipTier && (
+              {previewPack && nextVipTier && (
                 <div
                   className="absolute inset-y-0 right-0 rounded-full bg-[#2DD4BF]/35 transition-all duration-200"
                   style={{ width: `${projectedVipPct}%` }}
@@ -687,7 +1438,7 @@ export const WalletModal: React.FC<{
 
             <div className="flex items-center justify-between gap-2 text-[11px]">
               <span className="font-bold text-[#CBD5E1] tabular-nums">
-                {hoveredPack && nextVipTier ? (
+                {previewPack && nextVipTier ? (
                   projectedVipLevel > currentVipLevel ? (
                     <span className="text-[#2DD4BF]">
                       مع هذه الحزمة ترتقي مباشرة إلى VIP {projectedVipLevel}!
@@ -714,28 +1465,39 @@ export const WalletModal: React.FC<{
           <div className="space-y-2.5">
             <div className="flex items-center justify-between px-1">
               <p className="text-xs font-extrabold text-[#9A9AA6]">حزم الشحن المتاحة</p>
-              <span className="text-[11px] font-bold text-[#2DD4BF]">شحن فوري تجريبي</span>
+              <span className="text-[11px] font-bold text-[#F5B82E]">اضغط على أي حزمة للمعاينة</span>
+            </div>
+            <div className="rounded-2xl bg-[#1C1810] border border-[#F5B82E]/28 px-4 py-3 flex items-start gap-2.5 text-xs">
+              <ShieldCheck className="w-4 h-4 text-[#F5B82E] shrink-0 mt-0.5" />
+              <p className="text-[#F5DE9A] font-semibold leading-relaxed">
+                الشحن والاشتراكات قيد ربط بوابة الدفع الرسمية — لا يتم تنفيذ أي خصم مالي أو إضافة رصيد شحن حالياً.
+              </p>
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
               {COIN_PACKS.map((p) => {
                 const lvlAfterPack = vipLevelFor(vipPoints + p.vipBonus);
                 const levelsUp = lvlAfterPack > currentVipLevel;
+                const isSelected = hoveredPackId === p.productId;
+                const isBestValue = p.productId === bestValuePackId;
                 return (
                   <button
                     key={p.productId}
                     type="button"
-                    disabled={buyingId === p.productId}
                     onMouseEnter={() => setHoveredPackId(p.productId)}
                     onMouseLeave={() => setHoveredPackId((cur) => (cur === p.productId ? null : cur))}
                     onFocus={() => setHoveredPackId(p.productId)}
                     onBlur={() => setHoveredPackId((cur) => (cur === p.productId ? null : cur))}
-                    onClick={() => void handleBuyPack(p)}
-                    className="relative bg-[#16161B] border border-white/[0.08] hover:border-[#F5B82E] rounded-2xl p-4 flex flex-col items-center justify-between gap-3 active:scale-[0.97] transition-all cursor-pointer disabled:opacity-50"
+                    onClick={() => handleOpenPackPreview(p)}
+                    className={`relative bg-[#16161B] border rounded-2xl p-4 flex flex-col items-center justify-between gap-2.5 active:scale-[0.97] transition-all cursor-pointer ${
+                      isSelected || isBestValue
+                        ? 'border-[#F5B82E]/70 shadow-[0_0_0_1px_rgba(245,184,46,0.2)]'
+                        : 'border-white/[0.08] hover:border-[#F5B82E]'
+                    }`}
                   >
-                    {levelsUp && (
-                      <span className="px-2 py-0.5 rounded-full bg-[#2DD4BF]/18 border border-[#2DD4BF]/45 text-[#2DD4BF] text-[10px] font-black tabular-nums">
-                        يرقيك إلى V{lvlAfterPack}
-                      </span>
+                    {(levelsUp || isBestValue) && (
+                      <p className="text-[10px] font-black text-[#2DD4BF] tabular-nums">
+                        {levelsUp ? `يرقيك إلى V${lvlAfterPack}` : 'أعلى قيمة لكل دولار'}
+                      </p>
                     )}
                     <span className="w-11 h-11 rounded-2xl bg-[#F5B82E]/12 flex items-center justify-center">
                       <Coins className="w-6 h-6 text-[#F5B82E]" />
@@ -752,12 +1514,79 @@ export const WalletModal: React.FC<{
                       dir="ltr"
                       className="w-full min-h-[38px] rounded-xl bg-[#24242E] text-white font-extrabold text-xs flex items-center justify-center"
                     >
-                      {buyingId === p.productId ? 'جاري الإضافة...' : `$US ${p.price.replace(' $', '')} · تجربة`}
+                      $US {p.price.replace(' $', '')} · معاينة
                     </span>
                   </button>
                 );
               })}
             </div>
+          </div>
+
+          {/* Recent 3 Transactions Snapshot */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between px-1">
+              <p className="text-xs font-extrabold text-[#9A9AA6]">أحدث المعاملات</p>
+              <button
+                type="button"
+                onClick={() => setPage('transactions')}
+                className="text-xs font-extrabold text-[#2DD4BF] hover:underline cursor-pointer"
+              >
+                عرض السجل الكامل
+              </button>
+            </div>
+            {txLoading && transactions.length === 0 ? (
+              <div className="bg-[#16161B] border border-white/[0.07] rounded-2xl divide-y divide-white/[0.05]">
+                {[0, 1].map((idx) => (
+                  <div key={idx} className="px-4 py-3 flex items-center justify-between gap-3">
+                    <div className="h-3.5 w-36 rounded bg-white/[0.07]" />
+                    <div className="h-3.5 w-16 rounded bg-white/[0.06]" />
+                  </div>
+                ))}
+              </div>
+            ) : transactions.length === 0 ? (
+              <div className="bg-[#16161B] border border-white/[0.06] rounded-2xl px-4 py-5 text-center text-xs text-[#8E8E9B]">
+                لا توجد معاملات مسجلة في محفظتك بعد.
+              </div>
+            ) : (
+              <div className="bg-[#16161B] border border-white/[0.07] rounded-2xl divide-y divide-white/[0.05]">
+                {transactions.slice(0, 3).map((t) => {
+                  const visual = txVisualMeta(t.type);
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedTx(t);
+                        setPage('transactions');
+                      }}
+                      className="w-full px-4 py-3 flex items-center justify-between gap-3 text-right hover:bg-white/[0.02] transition-colors cursor-pointer"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span
+                          className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 ${visual.bgClass}`}
+                        >
+                          {visual.icon}
+                        </span>
+                        <div className="min-w-0">
+                          <p className="font-bold text-xs sm:text-sm text-white truncate">{t.title}</p>
+                          <p className="text-[11px] text-[#8E8E9B] truncate">
+                            {visual.label} · {formatTimeAgo(t.createdAt)}
+                          </p>
+                        </div>
+                      </div>
+                      <span
+                        dir="ltr"
+                        className={`font-extrabold text-xs sm:text-sm tabular-nums shrink-0 ${
+                          t.amount >= 0 ? 'text-[#2DD4BF]' : 'text-[#FF8C90]'
+                        }`}
+                      >
+                        {t.amount >= 0 ? `+${formatNum(t.amount)}` : formatNum(t.amount)}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           <div className="pt-2 text-center space-y-2">
@@ -794,6 +1623,7 @@ export const SubscriptionModal: React.FC<{
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [perksOpen, setPerksOpen] = useState(true);
   const [loading, setLoading] = useState(false);
+  const [subServerNotice, setSubServerNotice] = useState<string | null>(null);
   const { showToast } = useToast();
 
   const plan = SUBSCRIPTION_PLANS[selectedIdx];
@@ -808,6 +1638,9 @@ export const SubscriptionModal: React.FC<{
 
   const activePlanObj = SUBSCRIPTION_PLANS.find((p) => p.tier === wallet?.subscriptionTier);
 
+  const curVipLvl = vipLevelFor(profile.vipPoints || 0);
+  const projectedVipLvl = vipLevelFor((profile.vipPoints || 0) + plan.vipBonus);
+
   const tierTheme =
     selectedIdx === 0
       ? { btn: 'bg-[#2DD4BF] text-black', badge: 'text-[#2DD4BF]', tagBg: 'bg-[#2DD4BF]/20 text-[#2DD4BF]' }
@@ -817,11 +1650,18 @@ export const SubscriptionModal: React.FC<{
 
   const handleSubscribe = async () => {
     setLoading(true);
+    setSubServerNotice(null);
     try {
       await subscribePlan(profile.id, plan);
-      showToast(`تم تفعيل اشتراك ${plan.name} وإضافة ${formatNum(plan.instant)} عملة!`, 'success');
-    } catch {
-      showToast('تعذر تفعيل الاشتراك.', 'error');
+      showToast('تم إرسال طلب الاشتراك بنجاح.', 'success');
+      setSubServerNotice('تم توثيق طلب الاشتراك عبر الخادم.');
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'الاشتراكات قيد ربط بوابة الدفع الرسمية حالياً. لم يتم تنفيذ أي خصم أو تفعيل حقيقي.';
+      setSubServerNotice(msg);
+      showToast(msg, 'gold');
     } finally {
       setLoading(false);
     }
@@ -834,6 +1674,8 @@ export const SubscriptionModal: React.FC<{
       const ok = await claimDailySubBonus(profile.id, activePlanObj.daily);
       if (ok) {
         showToast(`تم استلام مكافأة اليوم (${formatNum(activePlanObj.daily)} عملة)!`, 'success');
+      } else {
+        showToast('تم استلام مكافأة اليوم مسبقاً أو الاشتراك غير نشط.', 'gold');
       }
     } finally {
       setLoading(false);
@@ -844,6 +1686,15 @@ export const SubscriptionModal: React.FC<{
     ? Math.max(1, Math.ceil((wallet.subscriptionExpiresAtMs - Date.now()) / (24 * 60 * 60 * 1000)))
     : 0;
 
+  const expiresDateLabel =
+    isThisTierActive && wallet?.subscriptionExpiresAtMs
+      ? new Date(wallet.subscriptionExpiresAtMs).toLocaleDateString('ar-SA', {
+          year: 'numeric',
+          month: 'short',
+          day: 'numeric',
+        })
+      : '';
+
   return (
     <PushSubView
       open={open}
@@ -852,13 +1703,16 @@ export const SubscriptionModal: React.FC<{
       subtitle="مزايا مضاعفة وعملات يومية متجددة"
       maxWidthClass="md:max-w-2xl"
     >
-      <div className="space-y-5">
+      <div className="space-y-4">
         <div className="grid grid-cols-3 gap-1.5 bg-[#16161B] border border-white/[0.07] p-1 rounded-2xl">
           {SUBSCRIPTION_PLANS.map((p, i) => (
             <button
               key={p.tier}
               type="button"
-              onClick={() => setSelectedIdx(i)}
+              onClick={() => {
+                setSelectedIdx(i);
+                setSubServerNotice(null);
+              }}
               className={`min-h-[44px] rounded-xl text-sm font-black transition-all cursor-pointer ${
                 selectedIdx === i
                   ? i === 0
@@ -874,20 +1728,20 @@ export const SubscriptionModal: React.FC<{
           ))}
         </div>
 
-        <div className="text-center py-2 space-y-1.5">
-          <div className="w-16 h-16 rounded-2xl bg-[#16161B] border border-white/10 mx-auto flex items-center justify-center">
-            <Diamond className={`w-9 h-9 ${tierTheme.badge}`} />
+        <div className="text-center py-1 space-y-1.5">
+          <div className="w-14 h-14 rounded-2xl bg-[#16161B] border border-white/10 mx-auto flex items-center justify-center">
+            <Diamond className={`w-8 h-8 ${tierTheme.badge}`} />
           </div>
           <h3 className="font-display text-2xl font-black text-white">اشتراك {plan.name}</h3>
           <p className={`text-xs font-bold ${isThisTierActive ? 'text-[#2DD4BF]' : 'text-[#8E8E9B]'}`}>
             {isThisTierActive
-              ? `مفعّل حالياً · متبقي ${daysRemaining} يوم`
-              : 'غير مشترك في هذه الباقة'}
+              ? `مفعّل حالياً · متبقي ${daysRemaining} يوم (ينتهي ${expiresDateLabel})`
+              : `${approxSarLabel(plan.price)} شهرياً (تقديري) · +${formatNum(plan.vipBonus)} VIP`}
           </p>
         </div>
 
         <div className="bg-[#16161B] border border-white/[0.08] rounded-3xl p-5 space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <p className="text-base font-extrabold text-white">العائد الشهري الإجمالي</p>
             <span className={`px-2.5 py-1 rounded-lg text-xs font-extrabold ${tierTheme.tagBg}`}>
               قيمة {selectedIdx === 2 ? '3x' : '3.5x'}
@@ -901,17 +1755,64 @@ export const SubscriptionModal: React.FC<{
             <span className="text-sm text-[#9A9AA6]">عملة شهرياً</span>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div className="bg-[#111116] rounded-2xl p-4 border border-white/[0.06] space-y-1">
-              <Zap className={`w-5 h-5 ${tierTheme.badge}`} />
-              <p className="text-lg font-black text-white tabular-nums">{formatNum(plan.instant)}</p>
-              <p className="text-xs text-[#9A9AA6]">تُضاف فوراً</p>
+          <div className="grid grid-cols-3 gap-3 pt-4 border-t border-white/[0.08]">
+            <div className="space-y-1">
+              <p className="text-[11px] text-[#9A9AA6] flex items-center gap-1">
+                <Zap className={`w-3.5 h-3.5 ${tierTheme.badge}`} />
+                <span>فوراً</span>
+              </p>
+              <p className="text-sm sm:text-base font-black text-white tabular-nums">
+                {formatNum(plan.instant)}
+              </p>
             </div>
-            <div className="bg-[#111116] rounded-2xl p-4 border border-white/[0.06] space-y-1">
-              <Calendar className={`w-5 h-5 ${tierTheme.badge}`} />
-              <p className="text-lg font-black text-white tabular-nums">{formatNum(plan.daily)}</p>
-              <p className="text-xs text-[#9A9AA6]">يومياً عند الاستلام</p>
+            <div className="space-y-1">
+              <p className="text-[11px] text-[#9A9AA6] flex items-center gap-1">
+                <Calendar className={`w-3.5 h-3.5 ${tierTheme.badge}`} />
+                <span>يومياً (×30)</span>
+              </p>
+              <p className="text-sm sm:text-base font-black text-white tabular-nums">
+                {formatNum(plan.daily)}
+              </p>
             </div>
+            <div className="space-y-1">
+              <p className="text-[11px] text-[#9A9AA6] flex items-center gap-1">
+                <Clock className={`w-3.5 h-3.5 ${tierTheme.badge}`} />
+                <span>أثر VIP</span>
+              </p>
+              <p className="text-sm sm:text-base font-black text-[#2DD4BF] tabular-nums">
+                {projectedVipLvl > curVipLvl ? `V${curVipLvl} ← V${projectedVipLvl}` : `+${formatNum(plan.vipBonus)}`}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* Clean 3-tier comparison table */}
+        <div className="bg-[#16161B] border border-white/[0.07] rounded-2xl overflow-hidden">
+          <div className="px-4 py-2.5 border-b border-white/[0.06] flex items-center justify-between text-[11px] font-extrabold text-[#8E8E9B]">
+            <span>مقارنة الباقات</span>
+            <span>الشهري / اليومي</span>
+          </div>
+          <div className="divide-y divide-white/[0.05]">
+            {SUBSCRIPTION_PLANS.map((p, idx) => (
+              <button
+                key={p.tier}
+                type="button"
+                onClick={() => {
+                  setSelectedIdx(idx);
+                  setSubServerNotice(null);
+                }}
+                className={`w-full px-4 py-2.5 flex items-center justify-between text-xs transition-colors cursor-pointer ${
+                  selectedIdx === idx ? 'bg-white/[0.04] text-white' : 'text-[#9A9AA6] hover:text-white'
+                }`}
+              >
+                <span className="font-extrabold">
+                  {p.name} · ${p.price.replace(' $', '')}
+                </span>
+                <span className="font-bold tabular-nums">
+                  {formatNum(p.monthly)} / {formatNum(p.daily)} يومياً
+                </span>
+              </button>
+            ))}
           </div>
         </div>
 
@@ -948,6 +1849,11 @@ export const SubscriptionModal: React.FC<{
           </button>
         )}
 
+        <div className="rounded-2xl bg-[#F5B82E]/10 border border-[#F5B82E]/25 px-3.5 py-2.5 text-[11px] font-bold text-[#F5DE9A] leading-relaxed">
+          {subServerNotice ||
+            'الاشتراكات قيد ربط بوابة الدفع الرسمية — لا يتم تنفيذ أي خصم مالي أو تفعيل حقيقي حالياً.'}
+        </div>
+
         <button
           type="button"
           disabled={loading}
@@ -955,10 +1861,10 @@ export const SubscriptionModal: React.FC<{
           className={`w-full min-h-[52px] rounded-2xl font-black text-base cursor-pointer active:scale-[0.98] transition-all disabled:opacity-50 ${tierTheme.btn}`}
         >
           {loading
-            ? 'جاري التفعيل...'
+            ? 'جاري التحقق عبر الخادم...'
             : isThisTierActive
-              ? `تجديد باقة ${plan.name} (${plan.price} · تفعيل تجريبي)`
-              : `اشترك الآن · ${plan.price} / شهرياً (تفعيل تجريبي)`}
+              ? `تجديد باقة ${plan.name} ($US ${plan.price.replace(' $', '')} · قريباً)`
+              : `التحقق وطلب الاشتراك · $US ${plan.price.replace(' $', '')} / شهرياً`}
         </button>
       </div>
     </PushSubView>
@@ -966,6 +1872,20 @@ export const SubscriptionModal: React.FC<{
 };
 
 function vipBracketPerks(level: number): string[] {
+  if (level >= 23) {
+    return [
+      'الشارة السوداء الأسطورية VIP 23 بتاج سباعي وإطار أبيض نقي عالي الفخامة',
+      'فقاعة دردشة سوداء حصرية وموجات صوتية خماسية بتوهج أبيض ساطع',
+      'أعلى رتبة هيبة في التطبيق بصلاحية 365 يوماً وأقصى أولوية ظهور',
+    ];
+  }
+  if (level === 22) {
+    return [
+      'الشارة البلاتينية الداكنة VIP 22 بتاج فضي مصقول وحواف كربونية',
+      'موجات صوتية بلاتينية رباعية وفقاعة دردشة داكنة حصرية',
+      'صلاحية كاملة لمدة 365 يوماً وأولوية قصوى في جميع القوائم',
+    ];
+  }
   if (level >= 21) {
     return [
       'الشارة الوردية الإمبراطورية VIP 21 بتاج وردي ذهبي مرصع بالماس',
@@ -996,7 +1916,7 @@ function vipBracketPerks(level: number): string[] {
   }
   if (level >= 15) {
     return [
-      'شارة VIP حمراء ووردية فاخرة بحواف ذهبية ثلاثية الأبعاد',
+      'شارة VIP حمراء، برغندي ملكية، ووردية فاخرة بحواف ذهبية ثلاثية الأبعاد',
       'موجات صوتية متقدمة ومضيئة في المقاعد الصوتية',
       'صلاحية 180 يوماً لكل دورة تجديد',
     ];
@@ -1045,7 +1965,7 @@ const BADGE_BOARD_GROUPS: Array<{
   { key: 'blue', title: 'المجموعة الزرقاء (V9 – V11)', subtitle: 'سماوي فاتح، أزرق ملكي داكن، بنفسجي مائل للأزرق' },
   { key: 'purple', title: 'المجموعة البنفسجية (V12)', subtitle: 'بنفسجي ملكي مشبع بزخارف ذهبية' },
   { key: 'metal', title: 'المجموعة النحاسية والذهبية (V13 – V14)', subtitle: 'برونزي نحاسي ثم ذهبي فاخر' },
-  { key: 'crimson', title: 'المجموعة الحمراء والوردية (V15 – V17)', subtitle: 'أحمر برتقالي، أحمر داكن مع الوردي، فوشي ووردي' },
+  { key: 'crimson', title: 'المجموعة الحمراء والوردية (V15 – V17)', subtitle: 'أحمر برتقالي، برغندي ملكي، فوشي ووردي' },
   { key: 'legendary', title: 'المستوى الملكي الأسطوري (V18 – V21)', subtitle: 'تدرج ملكي وصولاً إلى التاج الماسي والوردي الإمبراطوري الأعلى' },
 ];
 
@@ -1846,8 +2766,8 @@ export const StoreDecorationsModal: React.FC<{
             </div>
 
             <div className="flex items-center justify-between px-0.5">
-              <h3 className="text-sm font-black text-white">شراء بالرصيد</h3>
-              <span className="text-[11px] font-bold text-[#8E8E9B] tabular-nums">
+              <h3 className="text-sm font-black text-[#15161D] dark:text-white">شراء بالرصيد</h3>
+              <span className="text-[11px] font-bold text-[#5C6070] dark:text-[#8E8E9B] tabular-nums">
                 المملوكة: {ownedKeepsakes.length} تذكار
               </span>
             </div>
@@ -1860,25 +2780,25 @@ export const StoreDecorationsModal: React.FC<{
                 return (
                   <div
                     key={ks.id}
-                    className="rounded-2xl bg-[#16161C] border border-white/[0.07] p-2 flex flex-col items-center text-center gap-2 hover:border-[#2DD4BF]/40 transition-colors"
+                    className="rounded-2xl bg-white dark:bg-[#16161C] border border-black/[0.08] dark:border-white/[0.07] p-2 flex flex-col items-center text-center gap-2 hover:border-[#0D9488]/45 dark:hover:border-[#2DD4BF]/40 shadow-[0_2px_10px_rgba(15,23,42,0.04)] dark:shadow-none transition-all"
                   >
-                    {/* Dark Starlight Keepsake Frame */}
-                    <div className="w-full aspect-square rounded-xl bg-[radial-gradient(circle_at_center,rgba(255,255,255,0.08),rgba(11,11,15,0.95))] border border-white/[0.05] flex items-center justify-center relative overflow-hidden p-1.5">
+                    {/* Starlight Keepsake Frame */}
+                    <div className="w-full aspect-square rounded-xl bg-[radial-gradient(circle_at_center,rgba(13,148,136,0.08),rgba(241,238,232,0.95))] dark:bg-[radial-gradient(circle_at_center,rgba(255,255,255,0.08),rgba(11,11,15,0.95))] border border-black/[0.06] dark:border-white/[0.05] flex items-center justify-center relative overflow-hidden p-1.5">
                       <KeepsakeArtwork keepsake={ks} level={15} size="md" />
                     </div>
 
                     <div className="w-full space-y-0.5 px-0.5">
-                      <p className="text-[11px] font-extrabold text-white truncate" title={ks.name}>
+                      <p className="text-[11px] font-extrabold text-[#15161D] dark:text-white truncate" title={ks.name}>
                         {ks.name}
                       </p>
-                      <p className="text-[11px] font-bold text-[#9A9AA6] tabular-nums">{ks.grade}</p>
-                      <p className="text-xs font-black text-white tabular-nums">
+                      <p className="text-[11px] font-bold text-[#5C6070] dark:text-[#9A9AA6] tabular-nums">{ks.grade}</p>
+                      <p className="text-xs font-black text-[#15161D] dark:text-white tabular-nums">
                         {formatNum(ks.price)}
                       </p>
                     </div>
 
                     {owned ? (
-                      <div className="w-full min-h-[34px] rounded-xl bg-white/[0.08] border border-[#2DD4BF]/40 text-[#2DD4BF] text-[11px] font-black inline-flex items-center justify-center gap-1">
+                      <div className="w-full min-h-[34px] rounded-xl bg-[#0D9488]/10 dark:bg-white/[0.08] border border-[#0D9488]/35 dark:border-[#2DD4BF]/40 text-[#0F766E] dark:text-[#2DD4BF] text-[11px] font-black inline-flex items-center justify-center gap-1">
                         <Check className="w-3.5 h-3.5" />
                         <span>مملوك</span>
                       </div>

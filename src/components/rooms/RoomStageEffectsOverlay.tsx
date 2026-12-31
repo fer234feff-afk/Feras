@@ -228,18 +228,311 @@ export const RoomStageEffectsOverlay: React.FC<{
   );
   if (!hasTopCards && floatingReactions.length === 0) return null;
 
+  const comboQty = giftShowcase?.quantity || resolveGiftVisual(giftShowcase?.giftName || '').quantity;
+  const giftCoins = giftShowcase?.giftCoins || 0;
+  const isCinematicGrandGift = Boolean(giftShowcase && (giftCoins >= 5000 || comboQty >= 10));
+  const isCinematicEpicGift = Boolean(giftShowcase && (giftCoins >= 1000 || comboQty >= 5));
   const isLuxuryGift =
-    (giftShowcase?.giftCoins || 0) >= 4999 ||
-    (giftShowcase?.quantity || 1) >= 5 ||
+    giftCoins >= 4999 ||
+    comboQty >= 5 ||
     Boolean(giftShowcase?.customMessage);
   const isFalcon = entrance?.entryEffectId === 'entry_golden_falcon';
   const isMeteor = entrance?.entryEffectId === 'entry_royal_meteor';
-  const comboQty = giftShowcase?.quantity || resolveGiftVisual(giftShowcase?.giftName || '').quantity;
+  const isCinematicEntrance = Boolean(
+    entrance && (entrance.vipLevel >= 12 || isFalcon || isMeteor)
+  );
   const giftTheme = resolveGiftTheme(giftShowcase?.themeId);
   const giftEffect = resolveGiftMotionEffect(giftShowcase?.effectId);
 
+  const confettiPieces = [
+    { left: '6%', delay: '0ms', drift: '28px', sym: giftShowcase?.emoji || '✨', size: '24px' },
+    { left: '14%', delay: '180ms', drift: '-22px', sym: '✨', size: '20px' },
+    { left: '22%', delay: '90ms', drift: '34px', sym: '🌟', size: '22px' },
+    { left: '30%', delay: '260ms', drift: '-26px', sym: '💫', size: '18px' },
+    { left: '38%', delay: '40ms', drift: '20px', sym: giftEffect.particles[0] || '👑', size: '22px' },
+    { left: '46%', delay: '310ms', drift: '-32px', sym: '✨', size: '19px' },
+    { left: '54%', delay: '120ms', drift: '26px', sym: giftShowcase?.emoji || '💎', size: '26px' },
+    { left: '62%', delay: '220ms', drift: '-18px', sym: '⭐', size: '20px' },
+    { left: '70%', delay: '60ms', drift: '30px', sym: giftEffect.particles[1] || '✨', size: '21px' },
+    { left: '78%', delay: '290ms', drift: '-28px', sym: '🌟', size: '22px' },
+    { left: '86%', delay: '150ms', drift: '24px', sym: '💫', size: '18px' },
+    { left: '93%', delay: '240ms', drift: '-22px', sym: giftShowcase?.emoji || '🔥', size: '24px' },
+    { left: '18%', delay: '420ms', drift: '18px', sym: '💎', size: '18px' },
+    { left: '42%', delay: '500ms', drift: '-20px', sym: '🎉', size: '21px' },
+    { left: '66%', delay: '460ms', drift: '22px', sym: '👑', size: '22px' },
+    { left: '82%', delay: '540ms', drift: '-24px', sym: '✨', size: '19px' },
+  ];
+
+  const entranceColors = entrance
+    ? isMeteor
+      ? ['#FF7A45', '#FFD95E', '#FF4FA3']
+      : isFalcon
+        ? ['#D4AF37', '#FFF0B3', '#2DD4BF']
+        : (() => {
+            const [c1, c2] = vipColors(entrance.vipLevel);
+            return [c1, '#FFF3C4', c2];
+          })()
+    : ['#F5B82E', '#FFF3C4', '#2DD4BF'];
+
   return (
     <>
+      {/* Full-Screen Cinematic Epic/Grand Gift Takeover */}
+      {isCinematicEpicGift && giftShowcase && (
+        <div
+          key={`cine_gift_${giftShowcase.id}`}
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-0 z-40 overflow-hidden flex items-center justify-center p-4"
+        >
+          {/* Radial Dramatic Vignette & Theme Glow */}
+          <div
+            className="cinematic-anim absolute inset-0 animate-[cinematicBackdropFlash_4.8s_ease-in-out_both]"
+            style={{
+              background: isCinematicGrandGift
+                ? `radial-gradient(circle at 50% 44%, ${giftTheme.primaryHex}55 0%, ${giftTheme.secondaryHex}28 28%, rgba(5,5,10,0.72) 72%, rgba(0,0,0,0.88) 100%)`
+                : `radial-gradient(circle at 50% 44%, ${giftTheme.primaryHex}40 0%, rgba(5,5,10,0.48) 56%, rgba(0,0,0,0.68) 100%)`,
+            }}
+          />
+
+          {/* Rotating Light Rays */}
+          <div
+            className="cinematic-anim absolute left-1/2 top-[44%] w-[150vmax] h-[150vmax] animate-[cinematicRaysSpin_4.8s_ease-out_both]"
+            style={{
+              background: `repeating-conic-gradient(from 0deg, ${giftTheme.primaryHex}30 0deg 10deg, transparent 10deg 30deg)`,
+            }}
+          />
+
+          {/* Shockwave Rings */}
+          <span
+            className="cinematic-anim absolute left-1/2 top-[44%] w-40 h-40 rounded-full border-[3px] animate-[cinematicShockRing_1.8s_cubic-bezier(0.16,1,0.3,1)_forwards]"
+            style={{ borderColor: giftTheme.primaryHex }}
+          />
+          <span
+            className="cinematic-anim absolute left-1/2 top-[44%] w-40 h-40 rounded-full border-2 animate-[cinematicShockRing_2.1s_cubic-bezier(0.16,1,0.3,1)_260ms_forwards]"
+            style={{ borderColor: giftTheme.secondaryHex }}
+          />
+          {isCinematicGrandGift && (
+            <span
+              className="cinematic-anim absolute left-1/2 top-[44%] w-44 h-44 rounded-full border-2 animate-[cinematicShockRing_2.2s_cubic-bezier(0.16,1,0.3,1)_520ms_forwards]"
+              style={{ borderColor: '#FFF3C4' }}
+            />
+          )}
+
+          {/* Full-Screen Confetti & Sparkle Shower */}
+          {confettiPieces.map((pt, i) => (
+            <span
+              key={i}
+              style={
+                {
+                  left: pt.left,
+                  top: 0,
+                  fontSize: pt.size,
+                  animationDelay: pt.delay,
+                  '--drift-x': pt.drift,
+                } as React.CSSProperties
+              }
+              className="cinematic-anim absolute select-none animate-[cinematicConfettiFall_3.2s_cubic-bezier(0.22,1,0.36,1)_forwards] drop-shadow-[0_4px_14px_rgba(0,0,0,0.65)]"
+            >
+              {pt.sym}
+            </span>
+          ))}
+
+          {/* Giant Centerpiece Hero & Dedication Plaque */}
+          <div className="cinematic-anim relative flex flex-col items-center text-center max-w-sm w-full animate-[cinematicGiftHero_4.8s_cubic-bezier(0.22,1,0.36,1)_both]">
+            {isCinematicGrandGift && (
+              <span
+                className="mb-3 px-3.5 py-1 rounded-full text-[11px] font-black text-black tracking-wide shadow-[0_0_28px_rgba(245,184,46,0.75)]"
+                style={{ background: giftTheme.badgeBgCss }}
+              >
+                احتفالية أسطورية!
+              </span>
+            )}
+
+            <div
+              className="relative w-32 h-32 sm:w-36 sm:h-36 rounded-full flex items-center justify-center border-2 mb-4"
+              style={{
+                background: `radial-gradient(circle, ${giftTheme.primaryHex}60 0%, ${giftTheme.secondaryHex}24 55%, rgba(0,0,0,0.5) 100%)`,
+                borderColor: giftTheme.borderHex,
+                boxShadow: `0 0 60px ${giftTheme.primaryHex}99, inset 0 0 28px ${giftTheme.secondaryHex}55`,
+              }}
+            >
+              <span className="text-7xl sm:text-8xl drop-shadow-[0_12px_28px_rgba(0,0,0,0.65)] select-none">
+                {giftShowcase.emoji}
+              </span>
+              {comboQty > 1 && (
+                <span
+                  dir="ltr"
+                  className="absolute -bottom-2 -left-2 px-3 py-1 rounded-2xl text-base font-black text-black shadow-[0_0_24px_rgba(255,228,122,0.8)] border border-white/60 tabular-nums"
+                  style={{ background: giftTheme.badgeBgCss }}
+                >
+                  ×{comboQty}
+                </span>
+              )}
+            </div>
+
+            <div
+              className="w-full rounded-[26px] border px-5 py-4 backdrop-blur-2xl"
+              style={{
+                borderColor: giftTheme.borderHex,
+                background: 'linear-gradient(160deg, rgba(16,14,24,0.92), rgba(8,8,14,0.96))',
+                boxShadow: `${giftTheme.glowShadow}, 0 24px 64px rgba(0,0,0,0.85)`,
+              }}
+            >
+              <div className="flex items-center justify-center gap-2 flex-wrap mb-1.5">
+                {giftShowcase.senderVipLevel > 0 && (
+                  <VipBadge level={giftShowcase.senderVipLevel} size="sm" />
+                )}
+                <VipUsername
+                  name={giftShowcase.senderName}
+                  vipLevel={giftShowcase.senderVipLevel}
+                  className="text-sm font-black"
+                />
+                <span className="text-xs font-bold text-[#A8A8B6]">أهدى</span>
+                <span className="text-sm font-black text-white truncate max-w-[140px]">
+                  {giftShowcase.recipientName}
+                </span>
+              </div>
+
+              <p
+                className="text-xl sm:text-2xl font-black drop-shadow"
+                style={{ color: giftTheme.textHex }}
+              >
+                {resolveGiftVisual(giftShowcase.giftName).baseName}
+              </p>
+
+              <div className="mt-2 inline-flex items-center gap-1.5 rounded-full px-3.5 py-1 text-xs font-black text-black tabular-nums shadow" style={{ background: giftTheme.badgeBgCss }}>
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>{formatNum(giftShowcase.giftCoins)} عملة</span>
+              </div>
+
+              {giftShowcase.customMessage && (
+                <p
+                  className="mt-3 rounded-2xl border px-3.5 py-2 text-xs sm:text-sm font-extrabold leading-relaxed break-words"
+                  style={{
+                    backgroundColor: giftTheme.quoteBgCss,
+                    borderColor: giftTheme.borderHex,
+                    color: giftTheme.quoteHex,
+                  }}
+                >
+                  «{giftShowcase.customMessage}»
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Full-Screen Cinematic High-VIP / Golden Falcon / Royal Meteor Entrance */}
+      {isCinematicEntrance && entrance && (
+        <div
+          key={`cine_ent_${entrance.id}`}
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-0 z-40 overflow-hidden flex items-center justify-center p-4"
+        >
+          {/* Ambient Royal Backdrop */}
+          <div
+            className="cinematic-anim absolute inset-0 animate-[cinematicBackdropFlash_4.2s_ease-in-out_both]"
+            style={{
+              background: `radial-gradient(circle at 50% 42%, ${entranceColors[0]}45 0%, ${entranceColors[2]}1F 34%, rgba(5,5,10,0.7) 78%, rgba(0,0,0,0.85) 100%)`,
+            }}
+          />
+
+          {/* Diagonal Royal Sweep Beams */}
+          <div
+            className="cinematic-anim absolute inset-y-0 left-0 w-44 animate-[cinematicVipSweep_2.6s_ease-in-out_both]"
+            style={{
+              background: `linear-gradient(90deg, transparent, ${entranceColors[1]}55, transparent)`,
+            }}
+          />
+          <div
+            className="cinematic-anim absolute inset-y-0 left-0 w-24 animate-[cinematicVipSweep_2.9s_ease-in-out_380ms_both]"
+            style={{
+              background: `linear-gradient(90deg, transparent, ${entranceColors[0]}65, transparent)`,
+            }}
+          />
+
+          {/* Meteor Diagonal Streak */}
+          {isMeteor && (
+            <div
+              className="cinematic-anim absolute top-1/4 left-1/2 w-80 h-2.5 rounded-full blur-[2px] animate-[cinematicMeteorTrail_2.2s_ease-out_forwards]"
+              style={{
+                background: 'linear-gradient(90deg, transparent, #FF7A45, #FFF3C4, #FF4FA3)',
+                boxShadow: '0 0 36px #FF7A45',
+              }}
+            />
+          )}
+
+          {/* Shockwave Pulse Ring */}
+          <span
+            className="cinematic-anim absolute left-1/2 top-[45%] w-40 h-40 rounded-full border-2 animate-[cinematicShockRing_2s_cubic-bezier(0.16,1,0.3,1)_forwards]"
+            style={{ borderColor: entranceColors[0] }}
+          />
+
+          {/* Center Royal Crest Card */}
+          <div className="cinematic-anim relative flex flex-col items-center text-center max-w-xs w-full animate-[cinematicGiftHero_4.2s_cubic-bezier(0.22,1,0.36,1)_both]">
+            <div
+              className="mb-3 inline-flex items-center gap-1.5 rounded-full px-4 py-1 text-xs font-black text-black shadow-[0_0_28px_rgba(245,184,46,0.65)]"
+              style={{
+                background: `linear-gradient(110deg, ${entranceColors[0]}, ${entranceColors[1]}, ${entranceColors[2]})`,
+              }}
+            >
+              {isMeteor ? (
+                <>
+                  <Flame className="w-4 h-4" />
+                  <span>دخول الشهاب الملكي</span>
+                </>
+              ) : isFalcon ? (
+                <>
+                  <Crown className="w-4 h-4" />
+                  <span>دخول الصقر الذهبي</span>
+                </>
+              ) : (
+                <>
+                  <Crown className="w-4 h-4" />
+                  <span>دخول أسطوري VIP</span>
+                </>
+              )}
+            </div>
+
+            <div
+              className="relative p-1.5 rounded-full mb-3.5"
+              style={{
+                background: `linear-gradient(135deg, ${entranceColors[0]}, ${entranceColors[1]}, ${entranceColors[2]})`,
+                boxShadow: `0 0 54px ${entranceColors[0]}99`,
+              }}
+            >
+              <GoldAvatar
+                url={entrance.avatarUrl}
+                name={entrance.name}
+                size="xl"
+                frameId={entrance.frameId}
+                vipLevel={entrance.vipLevel}
+              />
+            </div>
+
+            <div
+              className="w-full rounded-[24px] border px-5 py-3.5 backdrop-blur-2xl"
+              style={{
+                borderColor: `${entranceColors[0]}99`,
+                background: 'linear-gradient(160deg, rgba(16,14,24,0.92), rgba(8,8,14,0.96))',
+                boxShadow: `0 18px 50px rgba(0,0,0,0.85), 0 0 32px ${entranceColors[0]}45`,
+              }}
+            >
+              <div className="flex items-center justify-center gap-2 flex-wrap">
+                <VipUsername
+                  name={entrance.name}
+                  vipLevel={entrance.vipLevel}
+                  className="text-lg font-black"
+                />
+                {entrance.vipLevel > 0 && <VipBadge level={entrance.vipLevel} size="sm" />}
+              </div>
+              <p className="mt-1 text-xs font-bold text-[#D4D2DF]">
+                شرّف الغرفة بحضوره المميز الآن
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Live Floating Emoji Particle Layer */}
       {floatingReactions.length > 0 && (
         <div
@@ -267,8 +560,8 @@ export const RoomStageEffectsOverlay: React.FC<{
 
       {hasTopCards && (
         <div className="pointer-events-none fixed inset-x-0 top-[max(4.4rem,calc(env(safe-area-inset-top)+3.6rem))] z-30 flex flex-col items-center gap-2.5 px-3">
-          {/* Luxury VIP / Special Entry Banner */}
-          {entrance && (
+          {/* Luxury VIP / Special Entry Banner (compact for standard VIP) */}
+          {entrance && !isCinematicEntrance && (
             <div
               key={entrance.id}
               className="relative w-full max-w-md overflow-hidden rounded-[22px] p-[1px] shadow-[0_14px_40px_rgba(0,0,0,0.65)] animate-[stageCardIn_260ms_ease-out]"
@@ -590,8 +883,8 @@ export const RoomStageEffectsOverlay: React.FC<{
             </div>
           )}
 
-          {/* Luxury Customized Gift Stage Showcase */}
-          {giftShowcase && (
+          {/* Luxury Customized Gift Stage Showcase (compact for standard gifts) */}
+          {giftShowcase && !isCinematicEpicGift && (
             <div
               key={giftShowcase.id}
               className="relative w-full max-w-md overflow-hidden rounded-[26px] border px-4 py-3.5 backdrop-blur-2xl animate-[giftShowcaseEnter_420ms_cubic-bezier(0.22,1,0.36,1)_both]"

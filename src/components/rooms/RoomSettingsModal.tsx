@@ -6,6 +6,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Crown,
   Image as ImageIcon,
   ImagePlus,
   LayoutGrid,
@@ -25,6 +26,7 @@ import {
   UserPlus,
   Users,
   UserX,
+  Volume2,
   Wallpaper,
 } from 'lucide-react';
 import partyImg from '../../assets/images/toptop_party_stage_1796691410908.jpg';
@@ -47,6 +49,7 @@ import {
   formatTimeAgo,
 } from '../../types/app';
 import { ConfirmDialogModal, GoldAvatar, GoldButton, SecondaryButton, VipBadge, VipUsername, useToast } from '../ui/LuxUI';
+import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
 
 export interface RoomBackgroundOption {
   id: string;
@@ -105,7 +108,6 @@ const ROOM_CATEGORIES = [
   'Room عام',
   'دردشة وسوالف',
   'موسيقى وطرب',
-  'ألعاب وتحديات',
   'شعر وأدب',
   'فعاليات',
 ];
@@ -136,6 +138,13 @@ export const RoomSettingsModal: React.FC<{
   bans: RoomBan[];
   globalMutedSeats: number[];
   firstOpenSeatIdx: number | null;
+  seatsLockedAll?: boolean;
+  canMuteAll?: boolean;
+  canLockAllSeats?: boolean;
+  canClearStage?: boolean;
+  onMuteAllSeats?: () => Promise<void>;
+  onClearStage?: () => Promise<void>;
+  onToggleLockAllSeats?: () => Promise<void>;
   onSaveSettings: (params: {
     title: string;
     logoUrl: string;
@@ -148,6 +157,9 @@ export const RoomSettingsModal: React.FC<{
     seatPermission: RoomSeatPermission;
     chatPermission: RoomChatPermission;
     modPermissions: RoomModPermissions;
+    hostSeatReserved: boolean;
+    vipSeatIndex: number;
+    vipSeatMinLevel: number;
   }) => Promise<void>;
   onSetPassword: (password: string | null) => Promise<void>;
   onToggleSeatLock: (seatIndex: number) => Promise<void>;
@@ -169,6 +181,13 @@ export const RoomSettingsModal: React.FC<{
   bans,
   globalMutedSeats,
   firstOpenSeatIdx,
+  seatsLockedAll = false,
+  canMuteAll,
+  canLockAllSeats,
+  canClearStage,
+  onMuteAllSeats,
+  onClearStage,
+  onToggleLockAllSeats,
   onSaveSettings,
   onSetPassword,
   onToggleSeatLock,
@@ -201,21 +220,35 @@ export const RoomSettingsModal: React.FC<{
   const [editModPerms, setEditModPerms] = useState<RoomModPermissions>(
     room.modPermissions || DEFAULT_ROOM_MOD_PERMISSIONS
   );
+  const [editHostSeatReserved, setEditHostSeatReserved] = useState<boolean>(
+    Boolean(room.hostSeatReserved)
+  );
+  const [editVipSeatIndex, setEditVipSeatIndex] = useState<number>(
+    typeof room.vipSeatIndex === 'number' ? room.vipSeatIndex : -1
+  );
+  const [editVipSeatMinLevel, setEditVipSeatMinLevel] = useState<number>(
+    typeof room.vipSeatMinLevel === 'number' && room.vipSeatMinLevel >= 1
+      ? room.vipSeatMinLevel
+      : 3
+  );
 
   const [newPassword, setNewPassword] = useState('');
   const [saving, setSaving] = useState(false);
+  const [quickActionBusy, setQuickActionBusy] = useState<'mute' | 'clear' | 'lock' | null>(null);
   const [uploadingLogo, setUploadingLogo] = useState(false);
   const [logoPreviewError, setLogoPreviewError] = useState(false);
   const [uploadingCover, setUploadingCover] = useState(false);
   const [coverPreviewError, setCoverPreviewError] = useState(false);
   const [memberSearch, setMemberSearch] = useState('');
   const [clearChatConfirmOpen, setClearChatConfirmOpen] = useState(false);
+  const [clearStageConfirmOpen, setClearStageConfirmOpen] = useState(false);
   const [auditLogs, setAuditLogs] = useState<RoomAuditLog[]>([]);
   const [loadingLogs, setLoadingLogs] = useState(false);
 
   const logoFileInputRef = useRef<HTMLInputElement | null>(null);
   const coverFileInputRef = useRef<HTMLInputElement | null>(null);
   const { showToast } = useToast();
+  useBodyScrollLock(open);
 
   // Sync draft state whenever settings opens
   useEffect(() => {
@@ -236,6 +269,13 @@ export const RoomSettingsModal: React.FC<{
     setEditSeatPermission(room.seatPermission || 'all');
     setEditChatPermission(room.chatPermission || 'all');
     setEditModPerms(room.modPermissions || DEFAULT_ROOM_MOD_PERMISSIONS);
+    setEditHostSeatReserved(Boolean(room.hostSeatReserved));
+    setEditVipSeatIndex(typeof room.vipSeatIndex === 'number' ? room.vipSeatIndex : -1);
+    setEditVipSeatMinLevel(
+      typeof room.vipSeatMinLevel === 'number' && room.vipSeatMinLevel >= 1
+        ? room.vipSeatMinLevel
+        : 3
+    );
     setNewPassword('');
     setMemberSearch('');
   }, [
@@ -251,7 +291,13 @@ export const RoomSettingsModal: React.FC<{
     room.seatPermission,
     room.chatPermission,
     room.modPermissions,
+    room.hostSeatReserved,
+    room.vipSeatIndex,
+    room.vipSeatMinLevel,
   ]);
+
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   // Escape key closes subview or modal
   useEffect(() => {
@@ -259,12 +305,12 @@ export const RoomSettingsModal: React.FC<{
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (subView !== 'main') setSubView('main');
-        else onClose();
+        else onCloseRef.current();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, subView, onClose]);
+  }, [open, subView]);
 
   // Live audit logs listener when viewing audit_logs
   useEffect(() => {
@@ -296,9 +342,25 @@ export const RoomSettingsModal: React.FC<{
   const canMuteMembers = isOwner || effectiveModPerms.canMuteMembers;
   const canKickBan = isOwner || effectiveModPerms.canKickBan;
   const canClearChat = isOwner || effectiveModPerms.canClearChat;
+  const allowMuteAll = canMuteAll ?? canMuteMembers;
+  const allowLockAll = canLockAllSeats ?? canLockSeats;
+  const allowClearStage = canClearStage ?? canKickBan;
+  const removableSeatedCount = useMemo(
+    () =>
+      members.filter(
+        (m) => m.seatNumber !== null && m.userId !== room.ownerId && m.role !== 'host'
+      ).length,
+    [members, room.ownerId]
+  );
 
   const isDirty = useMemo(() => {
     const baseMod = room.modPermissions || DEFAULT_ROOM_MOD_PERMISSIONS;
+    const baseHostReserved = Boolean(room.hostSeatReserved);
+    const baseVipIdx = typeof room.vipSeatIndex === 'number' ? room.vipSeatIndex : -1;
+    const baseVipMin =
+      typeof room.vipSeatMinLevel === 'number' && room.vipSeatMinLevel >= 1
+        ? room.vipSeatMinLevel
+        : 3;
     return (
       editTitle.trim() !== room.title.trim() ||
       editLogoUrl !== (room.logoUrl || '') ||
@@ -310,6 +372,9 @@ export const RoomSettingsModal: React.FC<{
       editSeatCount !== (room.seatCount || 16) ||
       editSeatPermission !== (room.seatPermission || 'all') ||
       editChatPermission !== (room.chatPermission || 'all') ||
+      editHostSeatReserved !== baseHostReserved ||
+      editVipSeatIndex !== baseVipIdx ||
+      editVipSeatMinLevel !== baseVipMin ||
       JSON.stringify(editModPerms) !== JSON.stringify(baseMod)
     );
   }, [
@@ -323,6 +388,9 @@ export const RoomSettingsModal: React.FC<{
     editSeatCount,
     editSeatPermission,
     editChatPermission,
+    editHostSeatReserved,
+    editVipSeatIndex,
+    editVipSeatMinLevel,
     editModPerms,
     room,
   ]);
@@ -356,6 +424,8 @@ export const RoomSettingsModal: React.FC<{
     }
     setSaving(true);
     try {
+      const normalizedVipSeat =
+        editVipSeatIndex >= 0 && editVipSeatIndex < editSeatCount ? editVipSeatIndex : -1;
       await onSaveSettings({
         title: editTitle.trim(),
         logoUrl: editLogoUrl,
@@ -368,6 +438,9 @@ export const RoomSettingsModal: React.FC<{
         seatPermission: editSeatPermission,
         chatPermission: editChatPermission,
         modPermissions: editModPerms,
+        hostSeatReserved: editHostSeatReserved,
+        vipSeatIndex: normalizedVipSeat,
+        vipSeatMinLevel: editVipSeatMinLevel,
       });
     } finally {
       setSaving(false);
@@ -449,11 +522,14 @@ export const RoomSettingsModal: React.FC<{
       role="dialog"
       aria-modal="true"
       aria-label="إعدادات الغرفة"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
       className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-[#121217] md:bg-black/75 md:backdrop-blur-sm animate-[fadeIn_0.18s_ease-out]"
     >
-      <div className="w-full h-full md:h-[88dvh] md:max-w-lg bg-[#121217] md:border md:border-white/[0.08] md:rounded-3xl flex flex-col overflow-hidden shadow-[0_24px_60px_rgba(0,0,0,0.8)] animate-[sheetSlideUp_0.22s_cubic-bezier(0.16,1,0.3,1)]">
+      <div className="w-full h-full md:h-[88dvh] md:max-w-lg bg-[#121217] md:border md:border-white/[0.08] md:rounded-3xl flex flex-col overflow-hidden shadow-[0_24px_60px_rgba(0,0,0,0.8)] animate-[pushSlideInRTL_0.24s_cubic-bezier(0.22,1,0.36,1)] md:animate-[modalScaleIn_0.2s_cubic-bezier(0.16,1,0.3,1)]">
         {/* Top Bar matching reference video */}
-        <header className="shrink-0 px-4 pt-[max(0.85rem,env(safe-area-inset-top))] pb-3 border-b border-white/[0.06] bg-[#16161C]/95 flex items-center justify-between gap-3">
+        <header className="shrink-0 pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pt-[max(0.85rem,env(safe-area-inset-top))] pb-3 border-b border-white/[0.06] bg-[#16161C]/95 flex items-center justify-between gap-3">
           {subView === 'main' ? (
             <>
               <button
@@ -502,9 +578,110 @@ export const RoomSettingsModal: React.FC<{
         </header>
 
         {/* Scrollable Content */}
-        <div className="flex-1 min-h-0 overflow-y-auto px-3.5 pt-3.5 pb-[calc(1.5rem+env(safe-area-inset-bottom))] space-y-4">
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain pl-[max(0.875rem,env(safe-area-inset-left))] pr-[max(0.875rem,env(safe-area-inset-right))] pt-3.5 pb-[calc(1.5rem+env(safe-area-inset-bottom))] space-y-4">
           {subView === 'main' && (
             <>
+              {/* 0. تحكم سريع بالمايكات والصوت */}
+              {(onMuteAllSeats || onClearStage || onToggleLockAllSeats) && (
+                <div>
+                  <p className="text-xs font-semibold text-[#8E8E9B] px-1.5 mb-1.5">
+                    التحكم السريع بالمايكات
+                  </p>
+                  <div className="grid grid-cols-3 gap-2">
+                    {onMuteAllSeats && (
+                      <button
+                        type="button"
+                        disabled={quickActionBusy !== null}
+                        onClick={async () => {
+                          if (!allowMuteAll) {
+                            showToast('ليس لديك صلاحية كتم المايكات.', 'error');
+                            return;
+                          }
+                          setQuickActionBusy('mute');
+                          try {
+                            await onMuteAllSeats();
+                          } finally {
+                            setQuickActionBusy(null);
+                          }
+                        }}
+                        className={`min-h-[70px] rounded-2xl px-2 py-2.5 flex flex-col items-center justify-center gap-1.5 border transition-all cursor-pointer active:scale-[0.97] disabled:opacity-60 ${
+                          globalMutedSeats.length > 0
+                            ? 'bg-[#F0516B]/15 border-[#F0516B]/40 text-[#FF8599]'
+                            : 'bg-[#1E1E26] border-white/[0.06] text-white hover:bg-[#252530]'
+                        }`}
+                      >
+                        {globalMutedSeats.length > 0 ? (
+                          <Volume2 className="w-5 h-5 text-[#FF8599]" />
+                        ) : (
+                          <MicOff className="w-5 h-5 text-[#2DD4BF]" />
+                        )}
+                        <span className="text-[11px] font-bold leading-tight text-center">
+                          {globalMutedSeats.length > 0 ? 'فك كتم الكل' : 'كتم الجميع'}
+                        </span>
+                      </button>
+                    )}
+
+                    {onClearStage && (
+                      <button
+                        type="button"
+                        disabled={quickActionBusy !== null}
+                        onClick={() => {
+                          if (!allowClearStage) {
+                            showToast('ليس لديك صلاحية إنزال الأعضاء.', 'error');
+                            return;
+                          }
+                          if (removableSeatedCount === 0) {
+                            showToast('لا يوجد متحدثون على المقاعد لإنزالهم.', 'gold');
+                            return;
+                          }
+                          setClearStageConfirmOpen(true);
+                        }}
+                        className="min-h-[70px] rounded-2xl px-2 py-2.5 flex flex-col items-center justify-center gap-1.5 border bg-[#1E1E26] border-white/[0.06] text-white hover:bg-[#252530] transition-all cursor-pointer active:scale-[0.97] disabled:opacity-60"
+                      >
+                        <UserMinus className="w-5 h-5 text-[#F5B82E]" />
+                        <span className="text-[11px] font-bold leading-tight text-center">
+                          إنزال الكل
+                          {removableSeatedCount > 0 ? ` (${removableSeatedCount})` : ''}
+                        </span>
+                      </button>
+                    )}
+
+                    {onToggleLockAllSeats && (
+                      <button
+                        type="button"
+                        disabled={quickActionBusy !== null}
+                        onClick={async () => {
+                          if (!allowLockAll) {
+                            showToast('ليس لديك صلاحية قفل المقاعد.', 'error');
+                            return;
+                          }
+                          setQuickActionBusy('lock');
+                          try {
+                            await onToggleLockAllSeats();
+                          } finally {
+                            setQuickActionBusy(null);
+                          }
+                        }}
+                        className={`min-h-[70px] rounded-2xl px-2 py-2.5 flex flex-col items-center justify-center gap-1.5 border transition-all cursor-pointer active:scale-[0.97] disabled:opacity-60 ${
+                          seatsLockedAll
+                            ? 'bg-[#F5B82E]/15 border-[#F5B82E]/45 text-[#F6E3A1]'
+                            : 'bg-[#1E1E26] border-white/[0.06] text-white hover:bg-[#252530]'
+                        }`}
+                      >
+                        {seatsLockedAll ? (
+                          <Unlock className="w-5 h-5 text-[#F5B82E]" />
+                        ) : (
+                          <Lock className="w-5 h-5 text-[#2DD4BF]" />
+                        )}
+                        <span className="text-[11px] font-bold leading-tight text-center">
+                          {seatsLockedAll ? 'فتح المقاعد' : 'قفل المقاعد'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {/* 1. الغرفة (Room Title + الإعلانات) */}
               <div>
                 <p className="text-xs font-semibold text-[#8E8E9B] px-1.5 mb-1.5">الغرفة</p>
@@ -662,6 +839,148 @@ export const RoomSettingsModal: React.FC<{
                     );
                   })}
                 </div>
+              </div>
+
+              {/* 5b. حجز المقاعد (مقعد المضيف ومقعد VIP) */}
+              <div>
+                <p className="text-xs font-semibold text-[#8E8E9B] px-1.5 mb-1.5">
+                  حجز المقاعد الخاصة
+                </p>
+                <div className="bg-[#1E1E26] rounded-2xl overflow-hidden divide-y divide-white/[0.06]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!isOwner) return requireOwnerToast();
+                      setEditHostSeatReserved((prev) => {
+                        const next = !prev;
+                        if (next && editVipSeatIndex === 0) {
+                          setEditVipSeatIndex(editSeatCount >= 2 ? 1 : -1);
+                        }
+                        return next;
+                      });
+                    }}
+                    className="w-full min-h-[54px] px-4 flex items-center justify-between gap-3 hover:bg-white/[0.03] transition-colors cursor-pointer"
+                  >
+                    <span className="flex items-center gap-3 text-right">
+                      <Crown className="w-4 h-4 text-[#F5B82E] shrink-0" />
+                      <span className="flex flex-col">
+                        <span className="text-sm font-bold text-white">حجز مقعد المضيف (1)</span>
+                        <span className="text-[11px] text-[#8E8E9B]">
+                          لا يجلس عليه إلا المالك والمشرفون
+                        </span>
+                      </span>
+                    </span>
+                    <span
+                      className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${
+                        editHostSeatReserved ? 'bg-[#F5B82E]' : 'bg-[#353542]'
+                      }`}
+                    >
+                      <span
+                        className={`absolute top-0.5 w-5 h-5 rounded-full bg-white shadow transition-all ${
+                          editHostSeatReserved ? 'left-0.5' : 'right-0.5'
+                        }`}
+                      />
+                    </span>
+                  </button>
+
+                  <div className="px-4 py-3 space-y-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!isOwner) return requireOwnerToast();
+                        setEditVipSeatIndex((prev) =>
+                          prev >= 0 ? -1 : editSeatCount >= 2 ? 1 : 0
+                        );
+                      }}
+                      className="w-full flex items-center justify-between gap-3 cursor-pointer"
+                    >
+                      <span className="flex items-center gap-3 text-right">
+                        <Shield className="w-4 h-4 text-[#C084FC] shrink-0" />
+                        <span className="flex flex-col">
+                          <span className="text-sm font-bold text-white">تخصيص مقعد VIP</span>
+                          <span className="text-[11px] text-[#8E8E9B]">
+                            {editVipSeatIndex >= 0
+                              ? `المقعد ${editVipSeatIndex + 1} · VIP ${editVipSeatMinLevel}+`
+                              : 'معطّل حالياً'}
+                          </span>
+                        </span>
+                      </span>
+                      <span
+                        className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${
+                          editVipSeatIndex >= 0 ? 'bg-[#C084FC]' : 'bg-[#353542]'
+                        }`}
+                      >
+                        <span
+                          className={`absolute top-0.5 w-5 h-5 rounded-full bg-white shadow transition-all ${
+                            editVipSeatIndex >= 0 ? 'left-0.5' : 'right-0.5'
+                          }`}
+                        />
+                      </span>
+                    </button>
+
+                    {editVipSeatIndex >= 0 && (
+                      <div className="space-y-2.5 pt-2 border-t border-white/[0.06]">
+                        <div>
+                          <p className="text-[11px] font-semibold text-[#A0A0B0] mb-1.5">
+                            رقم المقعد المحجوز
+                          </p>
+                          <div className="grid grid-cols-8 gap-1">
+                            {Array.from({ length: editSeatCount }).map((_, idx) => {
+                              const selected = editVipSeatIndex === idx;
+                              const isHostReserved = editHostSeatReserved && idx === 0;
+                              return (
+                                <button
+                                  key={idx}
+                                  type="button"
+                                  disabled={!isOwner || isHostReserved}
+                                  onClick={() => setEditVipSeatIndex(idx)}
+                                  className={`h-8 rounded-lg text-xs font-bold tabular-nums transition-all cursor-pointer disabled:opacity-35 ${
+                                    selected
+                                      ? 'bg-[#C084FC] text-[#180E24] shadow-sm'
+                                      : 'bg-white/[0.05] text-[#D4D4E0] hover:bg-white/[0.1]'
+                                  }`}
+                                >
+                                  {idx + 1}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        <div>
+                          <p className="text-[11px] font-semibold text-[#A0A0B0] mb-1.5">
+                            أقل مستوى VIP مسموح
+                          </p>
+                          <div className="grid grid-cols-4 gap-1.5">
+                            {[1, 3, 5, 7, 10, 15, 21, 23].map((lvl) => {
+                              const selected = editVipSeatMinLevel === lvl;
+                              return (
+                                <button
+                                  key={lvl}
+                                  type="button"
+                                  disabled={!isOwner}
+                                  onClick={() => setEditVipSeatMinLevel(lvl)}
+                                  className={`h-8 rounded-lg text-xs font-bold tabular-nums transition-all cursor-pointer disabled:opacity-60 ${
+                                    selected
+                                      ? lvl === 23
+                                        ? 'bg-black text-white border border-white/85 shadow-[0_0_12px_rgba(255,255,255,0.38)]'
+                                        : 'bg-[#C084FC] text-[#180E24] shadow-sm'
+                                      : 'bg-white/[0.05] text-[#D4D4E0] hover:bg-white/[0.1]'
+                                  }`}
+                                >
+                                  V{lvl}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <p className="text-xs text-[#7C7C88] px-1.5 mt-1.5">
+                  تُطبَّق قواعد الحجز تلقائياً للجميع — المشرفون والمالك مستثنون.
+                </p>
               </div>
 
               {/* 6. من يمكنه الدردشة */}
@@ -1803,6 +2122,26 @@ export const RoomSettingsModal: React.FC<{
         onConfirm={async () => {
           setClearChatConfirmOpen(false);
           await onClearChat();
+        }}
+      />
+
+      <ConfirmDialogModal
+        open={clearStageConfirmOpen}
+        onClose={() => setClearStageConfirmOpen(false)}
+        title="إنزال جميع المتحدثين من المقاعد؟"
+        message={`سيتم إنزال ${removableSeatedCount} من الأعضاء الموجودين على المقاعد (باستثناء المالك) إلى قائمة المستمعين.`}
+        confirmLabel="إنزال الكل"
+        cancelLabel="إلغاء"
+        tone="danger"
+        onConfirm={async () => {
+          setClearStageConfirmOpen(false);
+          if (!onClearStage) return;
+          setQuickActionBusy('clear');
+          try {
+            await onClearStage();
+          } finally {
+            setQuickActionBusy(null);
+          }
         }}
       />
     </div>

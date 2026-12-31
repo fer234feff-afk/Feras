@@ -41,17 +41,17 @@ export const ExploreView: React.FC<{
       const id = await createVoiceRoom({
         owner: profile,
         title,
-        category: 'ألعاب وتحديات',
-        announcement: 'غرفة ألعاب وتحدي خاصة',
+        category: 'Room عام',
+        announcement: 'غرفة صوتية خاصة',
         isFeatured: false,
         password: pin,
       });
       const newRoom: VoiceRoom = {
         id,
         title,
-        category: 'ألعاب وتحديات',
+        category: 'Room عام',
         coverUrl: '',
-        announcement: 'غرفة ألعاب وتحدي خاصة',
+        announcement: 'غرفة صوتية خاصة',
         ownerId: profile.id,
         ownerName: profile.displayName,
         isActive: true,
@@ -96,21 +96,21 @@ export const ExploreView: React.FC<{
   }
 
   return (
-    <div className="min-h-screen bg-[#07070A] pb-28 lg:pb-10">
-      <header className="sticky top-0 z-30 lux-glass border-b border-white/[0.07] pt-[env(safe-area-inset-top)]">
+    <div className="min-h-screen bg-[#F5F3EE] dark:bg-[#07070A] pb-28 lg:pb-10">
+      <header className="sticky top-0 z-30 lux-glass border-b border-black/[0.06] dark:border-white/[0.07] pt-[env(safe-area-inset-top)]">
         <div className="max-w-7xl mx-auto px-3 sm:px-5 h-14 flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 shrink-0">
-            <Compass className="w-5 h-5 text-[#2DD4BF]" />
-            <h1 className="font-display text-base sm:text-lg font-black text-white">استكشاف</h1>
+            <Compass className="w-5 h-5 text-[#0D9488] dark:text-[#2DD4BF]" />
+            <h1 className="font-display text-base sm:text-lg font-black text-[#15161D] dark:text-white">استكشاف</h1>
           </div>
 
           <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={() => setPrivateRoomOpen(true)}
-              className="hidden sm:inline-flex min-h-[34px] px-3 rounded-full bg-[#16161B] border border-white/10 hover:border-[#2DD4BF]/50 text-xs font-bold text-white items-center gap-1.5 cursor-pointer"
+              className="hidden sm:inline-flex min-h-[34px] px-3 rounded-full bg-white dark:bg-[linear-gradient(180deg,rgba(28,28,36,0.92),rgba(18,18,24,0.96))] border border-black/[0.09] dark:border-white/[0.11] hover:border-[#0D9488]/50 dark:hover:border-[#2DD4BF]/50 text-xs font-bold text-[#15161D] dark:text-white items-center gap-1.5 shadow-sm dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.09)] lux-press cursor-pointer"
             >
-              <Plus className="w-3.5 h-3.5 text-[#2DD4BF]" />
+              <Plus className="w-3.5 h-3.5 text-[#0D9488] dark:text-[#2DD4BF]" />
               <span>غرفة خاصة</span>
             </button>
 
@@ -118,7 +118,7 @@ export const ExploreView: React.FC<{
               value={section}
               onChange={(v) => setSection(v)}
               options={[
-                { id: 'games', label: 'الألعاب والرومات' },
+                { id: 'games', label: 'الرومات والمجتمع' },
                 { id: 'moments', label: 'لحظاتي' },
               ]}
             />
@@ -130,9 +130,9 @@ export const ExploreView: React.FC<{
         <button
           type="button"
           onClick={() => setPrivateRoomOpen(true)}
-          className="min-h-[36px] px-3.5 rounded-full bg-[#16161B] border border-white/10 hover:border-[#2DD4BF]/50 text-xs font-bold text-white inline-flex items-center gap-1.5 cursor-pointer"
+          className="min-h-[36px] px-3.5 rounded-full bg-white dark:bg-[linear-gradient(180deg,rgba(28,28,36,0.92),rgba(18,18,24,0.96))] border border-black/[0.09] dark:border-white/[0.11] hover:border-[#0D9488]/50 dark:hover:border-[#2DD4BF]/50 text-xs font-bold text-[#15161D] dark:text-white inline-flex items-center gap-1.5 shadow-sm dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.09)] lux-press cursor-pointer"
         >
-          <Plus className="w-3.5 h-3.5 text-[#2DD4BF]" />
+          <Plus className="w-3.5 h-3.5 text-[#0D9488] dark:text-[#2DD4BF]" />
           <span>إنشاء غرفة خاصة</span>
         </button>
       </div>
@@ -153,20 +153,20 @@ export const ExploreView: React.FC<{
       >
         <form onSubmit={handleCreatePrivateRoom} className="space-y-4">
           <div>
-            <label className="block text-xs font-bold text-[#9A9AA6] mb-1">اسم الغرفة الخاصة</label>
+            <label className="block text-xs font-bold text-[#5C6070] dark:text-[#9A9AA6] mb-1">اسم الغرفة الخاصة</label>
             <input
               type="text"
               maxLength={60}
               value={privateRoomTitle}
               onChange={(e) => setPrivateRoomTitle(e.target.value)}
               placeholder={`غرفة ${profile.displayName} الخاصة`}
-              className="w-full min-h-[44px] bg-[#1F1F26] border border-white/10 rounded-2xl px-4 text-sm text-white outline-none"
+              className="w-full min-h-[44px] bg-black/[0.04] dark:bg-[#1F1F26] border border-black/[0.1] dark:border-white/10 focus:border-[#0D9488]/60 dark:focus:border-[#2DD4BF]/70 rounded-2xl px-4 text-sm text-[#15161D] dark:text-white outline-none transition-colors"
             />
           </div>
           <div>
-            <label className="block text-xs font-bold text-[#9A9AA6] mb-1">كلمة المرور (4-12 حرفاً)</label>
+            <label className="block text-xs font-bold text-[#5C6070] dark:text-[#9A9AA6] mb-1">كلمة المرور (4-12 حرفاً)</label>
             <div className="relative">
-              <Lock className="w-4 h-4 text-[#9A9AA6] absolute right-3.5 top-1/2 -translate-y-1/2" />
+              <Lock className="w-4 h-4 text-[#5C6070] dark:text-[#9A9AA6] absolute right-3.5 top-1/2 -translate-y-1/2" />
               <input
                 type="password"
                 required
@@ -175,7 +175,7 @@ export const ExploreView: React.FC<{
                 value={privateRoomPin}
                 onChange={(e) => setPrivateRoomPin(e.target.value)}
                 placeholder="أدخل رمز الغرفة"
-                className="w-full min-h-[44px] bg-[#1F1F26] border border-white/10 rounded-2xl pr-10 pl-4 text-sm text-white outline-none"
+                className="w-full min-h-[44px] bg-black/[0.04] dark:bg-[#1F1F26] border border-black/[0.1] dark:border-white/10 focus:border-[#0D9488]/60 dark:focus:border-[#2DD4BF]/70 rounded-2xl pr-10 pl-4 text-sm text-[#15161D] dark:text-white outline-none transition-colors"
               />
             </div>
           </div>

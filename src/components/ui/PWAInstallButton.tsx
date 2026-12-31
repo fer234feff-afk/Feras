@@ -133,13 +133,45 @@ export const PWAInstallButton: React.FC<{
 
 export const OfflineIndicator: React.FC = () => {
   const isOnline = useOnlineStatus();
+  const wasOfflineRef = React.useRef(false);
+  const [showReconnected, setShowReconnected] = useState(false);
 
-  if (isOnline) return null;
+  React.useEffect(() => {
+    if (!isOnline) {
+      wasOfflineRef.current = true;
+      setShowReconnected(false);
+      return;
+    }
+    if (wasOfflineRef.current) {
+      wasOfflineRef.current = false;
+      setShowReconnected(true);
+      const timer = window.setTimeout(() => setShowReconnected(false), 3000);
+      return () => window.clearTimeout(timer);
+    }
+  }, [isOnline]);
+
+  if (isOnline && !showReconnected) return null;
 
   return (
-    <div className="fixed top-3 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 rounded-full bg-[#F59E0B] px-3.5 py-1.5 text-xs font-extrabold text-black shadow-lg">
-      <span className="h-2 w-2 rounded-full bg-black animate-pulse" />
-      <span>لا يوجد اتصال بالإنترنت — وضع عدم الاتصال</span>
+    <div
+      role="status"
+      aria-live="polite"
+      className={`fixed top-[max(0.75rem,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-[80] flex items-center gap-2 rounded-full px-3.5 py-1.5 text-xs font-extrabold shadow-lg transition-all ${
+        isOnline
+          ? 'bg-[#10B981] text-[#052E22]'
+          : 'bg-[#F59E0B] text-black'
+      }`}
+    >
+      <span
+        className={`h-2 w-2 rounded-full ${
+          isOnline ? 'bg-[#052E22]' : 'bg-black animate-pulse'
+        }`}
+      />
+      <span>
+        {isOnline
+          ? 'تمت استعادة الاتصال بالإنترنت'
+          : 'لا يوجد اتصال بالإنترنت — وضع عدم الاتصال'}
+      </span>
     </div>
   );
 };

@@ -8,6 +8,7 @@ import {
   getDocs,
   limit,
   onSnapshot,
+  orderBy,
   query,
   runTransaction,
   serverTimestamp,
@@ -19,10 +20,12 @@ import {
 import { OperationType, auth, db, handleFirestoreError } from '../firebase';
 import {
   ADMIN_EMAIL,
+  AppPermissionFlags,
   CoinPack,
   DAILY_CHECKIN_REWARDS,
   DEFAULT_PUBLIC_ID_LENGTH,
   DEFAULT_ROOM_MOD_PERMISSIONS,
+  DEFAULT_SECURITY_CONFIG,
   DEFAULT_STORE_ITEMS,
   DirectMessage,
   GameOutcome,
@@ -37,22 +40,31 @@ import {
   PublicIdLength,
   PublicIdSettings,
   PublicIdStyleId,
+  ROLE_DEFAULT_PERMISSIONS,
   RelationLabel,
   RelationMilestone,
   RelationType,
   Relationship,
   RoomChatPermission,
   RoomLiveState,
+  RoomMember,
   RoomModPermissions,
+  RoomPk,
   RoomRole,
   RoomSeatPermission,
   STARTER_KEEPSAKE_ID,
+  SecurityConfig,
+  StaffBadgeId,
   StoreItem,
   SubscriptionPlan,
   UserProfile,
+  UserWarning,
   VIP_LEVELS,
   VoiceRoom,
   WalletData,
+  WarningCategory,
+  WarningSeverity,
+  currentWarWeekKey,
   formatPublicId,
   generateRandomPublicId,
   isReservedPublicId,
@@ -61,9 +73,12 @@ import {
   resolveGiftMotionEffect,
   resolveGiftTheme,
   resolvePublicIdStyle,
+  resolveStaffBadge,
+  tsMillis,
   validatePublicIdInput,
   vipLevelFor,
 } from '../types/app';
+import { FARM_JACKPOT_CONFIG, type FarmClaimVoucher } from '../types/farmGame';
 
 function cleanStr(val: string | null | undefined, max: number, fallback = ''): string {
   const trimmed = (val ?? '').trim();
@@ -654,6 +669,9 @@ export async function updateRoomSettings(params: {
   seatPermission?: RoomSeatPermission;
   chatPermission?: RoomChatPermission;
   modPermissions?: RoomModPermissions;
+  hostSeatReserved?: boolean;
+  vipSeatIndex?: number;
+  vipSeatMinLevel?: number;
   actorName?: string;
 }): Promise<void> {
   try {
@@ -692,6 +710,17 @@ export async function updateRoomSettings(params: {
         canManageMedia: Boolean(params.modPermissions.canManageMedia),
         canClearChat: Boolean(params.modPermissions.canClearChat),
       };
+    }
+    if (params.hostSeatReserved !== undefined) {
+      payload.hostSeatReserved = Boolean(params.hostSeatReserved);
+    }
+    if (params.vipSeatIndex !== undefined) {
+      const idx = Math.round(Number(params.vipSeatIndex));
+      payload.vipSeatIndex = Number.isFinite(idx) && idx >= 0 && idx <= 15 ? idx : -1;
+    }
+    if (params.vipSeatMinLevel !== undefined) {
+      const lvl = Math.round(Number(params.vipSeatMinLevel));
+      payload.vipSeatMinLevel = Number.isFinite(lvl) ? Math.max(1, Math.min(23, lvl)) : 1;
     }
     await updateDoc(doc(db, 'voiceRooms', params.roomId), payload);
     const uid = auth.currentUser?.uid;
@@ -820,10 +849,20 @@ export async function joinRoom(params: {
       const prev = existingMember.data();
       const lockedSeats = Array.isArray(roomData.lockedSeats) ? roomData.lockedSeats : [];
       const maxSeatCount = typeof roomData.seatCount === 'number' ? roomData.seatCount : 16;
+      const effectiveRole = (prev.role as RoomRole) || (isOwner ? 'host' : 'listener');
+      const isModOrHost = isOwner || effectiveRole === 'host' || effectiveRole === 'moderator';
+      const vipSeatIdx = typeof roomData.vipSeatIndex === 'number' ? roomData.vipSeatIndex : -1;
+      const vipSeatMin = typeof roomData.vipSeatMinLevel === 'number' && roomData.vipSeatMinLevel >= 1
+        ? roomData.vipSeatMinLevel
+        : 1;
       const hasInvalidSeat =
         typeof prev.seatNumber === 'number' &&
-        (prev.seatNumber < 0 || prev.seatNumber >= maxSeatCount || lockedSeats.includes(prev.seatNumber));
-      const hasInvalidMuteState = prev.seatNumber == null && prev.isMuted === false;
+        (prev.seatNumber < 0 ||
+          prev.seatNumber >= maxSeatCount ||
+          lockedSeats.includes(prev.seatNumber) ||
+          (Boolean(roomData.hostSeatReserved) && prev.seatNumber === 0 && !isModOrHost) ||
+          (vipSeatIdx === prev.seatNumber && !isModOrHost && vipLevel < vipSeatMin));
+      const hasInvalidMuteState = prev.seatNumber == null && (prev.isMuted === false || prev.isSpeaking === true);
 
       const needsProfileSync =
         prev.displayName !== syncedDisplayName ||
@@ -1021,19 +1060,60 @@ export async function joinRoomSeat(params: {
 
     const mutedSeats = lsSnap && lsSnap.exists() ? ((lsSnap.data().mutedSeats as number[]) || []) : [];
     const seatIsMuted = mutedSeats.includes(seatNumber);
-    const nextRole: RoomRole =
-      currentRole === 'host' || currentRole === 'moderator' ? currentRole : 'speaker';
 
-    await updateDoc(memberRef, {
-      seatNumber,
-      role: nextRole,
-      isMuted: mutedByModerator || seatIsMuted,
-      handRaised: false,
-      isSpeaking: false,
-      updatedAt: serverTimestamp(),
+    await runTransaction(db, async (tx) => {
+      const [rTxSnap, mTxSnap] = await Promise.all([tx.get(roomRef), tx.get(memberRef)]);
+      if (!rTxSnap.exists()) {
+        throw new Error('الغرفة غير موجودة أو تم إغلاقها.');
+      }
+      if (!mTxSnap.exists()) {
+        throw new Error('يرجى إعادة الدخول إلى الغرفة أولاً.');
+      }
+      const rData = rTxSnap.data();
+      const maxSeats = (rData.seatCount as number) || 16;
+      if (seatNumber < 0 || seatNumber >= maxSeats) {
+        throw new Error('هذا المقعد غير متاح في إعدادات الغرفة الحالية.');
+      }
+      const locked = Array.isArray(rData.lockedSeats) ? (rData.lockedSeats as number[]) : [];
+      if (locked.includes(seatNumber)) {
+        throw new Error('هذا المقعد مقفل من إدارة الغرفة.');
+      }
+      const mData = mTxSnap.data();
+      const memberRole = (mData.role as RoomRole) || currentRole;
+      const isModOrOwner =
+        rData.ownerId === uid || memberRole === 'host' || memberRole === 'moderator';
+      if (Boolean(rData.hostSeatReserved) && seatNumber === 0 && !isModOrOwner) {
+        throw new Error('المقعد 1 محجوز للمضيف والمشرفين.');
+      }
+      const vipSeatIdx = typeof rData.vipSeatIndex === 'number' ? rData.vipSeatIndex : -1;
+      const vipMin = typeof rData.vipSeatMinLevel === 'number' ? rData.vipSeatMinLevel : 1;
+      const memberVip = typeof mData.vipLevel === 'number' ? mData.vipLevel : 0;
+      if (vipSeatIdx === seatNumber && !isModOrOwner && memberVip < vipMin) {
+        throw new Error(`هذا المقعد مخصص لمستوى VIP ${vipMin} فأعلى.`);
+      }
+      const serverRole = (mData.role as RoomRole) || currentRole;
+      const serverMutedByMod =
+        typeof mData.mutedByModerator === 'boolean' ? mData.mutedByModerator : mutedByModerator;
+      const nextRole: RoomRole =
+        serverRole === 'host' || serverRole === 'moderator' ? serverRole : 'speaker';
+
+      tx.update(memberRef, {
+        seatNumber,
+        role: nextRole,
+        isMuted: serverMutedByMod || seatIsMuted,
+        handRaised: false,
+        isSpeaking: false,
+        updatedAt: serverTimestamp(),
+      });
     });
   } catch (error) {
-    if (error instanceof Error && (error.message.includes('مقفل') || error.message.includes('مشغول'))) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('مقفل') ||
+        error.message.includes('مشغول') ||
+        error.message.includes('غير متاح') ||
+        error.message.includes('الغرفة'))
+    ) {
       throw error;
     }
     handleFirestoreError(error, OperationType.UPDATE, `voiceRooms/${roomId}/members/${uid}`);
@@ -1043,13 +1123,18 @@ export async function joinRoomSeat(params: {
 export async function leaveRoomSeat(roomId: string, uid: string, currentRole: RoomRole): Promise<void> {
   const memberRef = doc(db, 'voiceRooms', roomId, 'members', uid);
   try {
-    await updateDoc(memberRef, {
-      seatNumber: null,
-      role: currentRole === 'speaker' ? 'listener' : currentRole,
-      isMuted: true,
-      handRaised: false,
-      isSpeaking: false,
-      updatedAt: serverTimestamp(),
+    await runTransaction(db, async (tx) => {
+      const mSnap = await tx.get(memberRef);
+      if (!mSnap.exists()) return;
+      const serverRole = (mSnap.data().role as RoomRole) || currentRole;
+      tx.update(memberRef, {
+        seatNumber: null,
+        role: serverRole === 'speaker' ? 'listener' : serverRole,
+        isMuted: true,
+        handRaised: false,
+        isSpeaking: false,
+        updatedAt: serverTimestamp(),
+      });
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `voiceRooms/${roomId}/members/${uid}`);
@@ -1057,13 +1142,30 @@ export async function leaveRoomSeat(roomId: string, uid: string, currentRole: Ro
 }
 
 export async function setSelfMute(roomId: string, uid: string, muted: boolean): Promise<void> {
+  const memberRef = doc(db, 'voiceRooms', roomId, 'members', uid);
   try {
-    await updateDoc(doc(db, 'voiceRooms', roomId, 'members', uid), {
-      isMuted: muted,
-      isSpeaking: muted ? false : false,
-      updatedAt: serverTimestamp(),
+    await runTransaction(db, async (tx) => {
+      const mSnap = await tx.get(memberRef);
+      if (!mSnap.exists()) return;
+      const mData = mSnap.data();
+      if (!muted) {
+        if (mData.seatNumber === null || mData.seatNumber === undefined) {
+          throw new Error('اجلس على أحد المقاعد أولاً لاستخدام المايك.');
+        }
+        if (mData.mutedByModerator === true) {
+          throw new Error('تم كتمك من قِبل المشرف ولا يمكنك فتح المايك بنفسك.');
+        }
+      }
+      tx.update(memberRef, {
+        isMuted: muted,
+        isSpeaking: false,
+        updatedAt: serverTimestamp(),
+      });
     });
   } catch (error) {
+    if (error instanceof Error && (error.message.includes('المقاعد') || error.message.includes('كتمك'))) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.UPDATE, `voiceRooms/${roomId}/members/${uid}`);
   }
 }
@@ -1148,6 +1250,289 @@ export async function setRoomLockedSeats(
   }
 }
 
+export interface ResolvedRoomSeats {
+  seatMap: Map<number, RoomMember>;
+  duplicateMembers: RoomMember[];
+  outOfRangeMembers: RoomMember[];
+}
+
+function seatPriorityRank(member: RoomMember, ownerId: string): number {
+  if (member.userId === ownerId || member.role === 'host') return 0;
+  if (member.role === 'moderator') return 1;
+  if (member.role === 'speaker') return 2;
+  return 3;
+}
+
+export function resolveRoomSeats(
+  members: RoomMember[],
+  room: Pick<VoiceRoom, 'ownerId' | 'seatCount'>
+): ResolvedRoomSeats {
+  const maxSeatCount =
+    typeof room.seatCount === 'number' && [4, 8, 12, 16].includes(room.seatCount)
+      ? room.seatCount
+      : 16;
+  const seatMap = new Map<number, RoomMember>();
+  const duplicateMembers: RoomMember[] = [];
+  const outOfRangeMembers: RoomMember[] = [];
+
+  const seatedCandidates = members.filter(
+    (m) => typeof m.seatNumber === 'number' && Number.isInteger(m.seatNumber)
+  );
+
+  const orderedCandidates = [...seatedCandidates].sort((a, b) => {
+    const rankDiff = seatPriorityRank(a, room.ownerId) - seatPriorityRank(b, room.ownerId);
+    if (rankDiff !== 0) return rankDiff;
+    const updA = tsMillis(a.updatedAt);
+    const updB = tsMillis(b.updatedAt);
+    if (updA > 0 && updB > 0 && updA !== updB) return updA - updB;
+    const joinA = tsMillis(a.joinedAt);
+    const joinB = tsMillis(b.joinedAt);
+    if (joinA > 0 && joinB > 0 && joinA !== joinB) return joinA - joinB;
+    return a.userId.localeCompare(b.userId);
+  });
+
+  for (const m of orderedCandidates) {
+    const seatIdx = m.seatNumber as number;
+    if (seatIdx < 0 || seatIdx >= maxSeatCount) {
+      outOfRangeMembers.push(m);
+      continue;
+    }
+    if (seatMap.has(seatIdx)) {
+      duplicateMembers.push(m);
+      continue;
+    }
+    seatMap.set(seatIdx, m);
+  }
+
+  return { seatMap, duplicateMembers, outOfRangeMembers };
+}
+
+export type ResyncActiveVoiceRoomResult =
+  | { status: 'closed' }
+  | {
+      status: 'ok';
+      room: VoiceRoom;
+      members: RoomMember[];
+      liveState: RoomLiveState | null;
+      pkState: RoomPk | null;
+      repairedCount: number;
+    };
+
+export async function resyncActiveVoiceRoomState(params: {
+  roomId: string;
+  uid: string;
+  profile?: UserProfile;
+  repairAuthorizedState?: boolean;
+}): Promise<ResyncActiveVoiceRoomResult> {
+  const { roomId, uid, profile, repairAuthorizedState = true } = params;
+  const roomRef = doc(db, 'voiceRooms', roomId);
+  const membersQuery = query(collection(db, 'voiceRooms', roomId, 'members'), limit(120));
+  const liveStateRef = doc(db, 'voiceRooms', roomId, 'liveState', 'current');
+  const pkRef = doc(db, 'voiceRooms', roomId, 'pk', 'current');
+
+  try {
+    let roomSnap;
+    try {
+      roomSnap = await getDoc(roomRef);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, `voiceRooms/${roomId}`);
+    }
+    if (!roomSnap.exists()) {
+      return { status: 'closed' };
+    }
+
+    let freshRoom: VoiceRoom = { ...(roomSnap.data() as Omit<VoiceRoom, 'id'>), id: roomSnap.id };
+
+    let membersSnap;
+    try {
+      membersSnap = await getDocs(membersQuery);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, `voiceRooms/${roomId}/members`);
+    }
+
+    let freshMembers: RoomMember[] = membersSnap.docs.map((d) => d.data() as RoomMember);
+
+    const [lsSnap, pkSnap] = await Promise.all([
+      getDoc(liveStateRef).catch(() => null),
+      getDoc(pkRef).catch(() => null),
+    ]);
+
+    let freshLiveState: RoomLiveState | null =
+      lsSnap && lsSnap.exists() ? (lsSnap.data() as RoomLiveState) : null;
+    const freshPkState: RoomPk | null =
+      pkSnap && pkSnap.exists() ? (pkSnap.data() as RoomPk) : null;
+
+    if (!repairAuthorizedState) {
+      return {
+        status: 'ok',
+        room: freshRoom,
+        members: freshMembers,
+        liveState: freshLiveState,
+        pkState: freshPkState,
+        repairedCount: 0,
+      };
+    }
+
+    let repairedCount = 0;
+    const activeSeatCount =
+      typeof freshRoom.seatCount === 'number' && [4, 8, 12, 16].includes(freshRoom.seatCount)
+        ? freshRoom.seatCount
+        : 16;
+    const myMember = freshMembers.find((m) => m.userId === uid) || null;
+    const isOwner = freshRoom.ownerId === uid;
+    const isModerator = isOwner || myMember?.role === 'host' || myMember?.role === 'moderator';
+    const { seatMap, duplicateMembers, outOfRangeMembers } = resolveRoomSeats(
+      freshMembers,
+      freshRoom
+    );
+
+    if (isOwner) {
+      const roomPatch: Record<string, unknown> = {};
+      if (freshMembers.length < 120 && (freshRoom.memberCount || 0) !== freshMembers.length) {
+        roomPatch.memberCount = freshMembers.length;
+      }
+      const rawLocked = Array.isArray(freshRoom.lockedSeats) ? freshRoom.lockedSeats : [];
+      const sanitizedLocked = Array.from(
+        new Set(rawLocked.filter((n) => Number.isInteger(n) && n >= 0 && n < activeSeatCount))
+      );
+      if (
+        sanitizedLocked.length !== rawLocked.length ||
+        sanitizedLocked.some((n, idx) => n !== rawLocked[idx])
+      ) {
+        roomPatch.lockedSeats = sanitizedLocked;
+      }
+      if (Object.keys(roomPatch).length > 0) {
+        try {
+          await updateDoc(roomRef, { ...roomPatch, updatedAt: serverTimestamp() });
+          freshRoom = { ...freshRoom, ...(roomPatch as Partial<VoiceRoom>) };
+          repairedCount += 1;
+        } catch {
+          // Non-blocking room metadata reconciliation
+        }
+      }
+    }
+
+    const mutedSeats = Array.isArray(freshLiveState?.mutedSeats) ? freshLiveState.mutedSeats : [];
+    const sanitizedMutedSeats = Array.from(
+      new Set(mutedSeats.filter((n) => Number.isInteger(n) && n >= 0 && n < activeSeatCount))
+    );
+    if (
+      isModerator &&
+      freshLiveState &&
+      (sanitizedMutedSeats.length !== mutedSeats.length ||
+        sanitizedMutedSeats.some((n, idx) => n !== mutedSeats[idx]))
+    ) {
+      try {
+        await syncRoomLiveState(roomId, uid, { mutedSeats: sanitizedMutedSeats });
+        freshLiveState = { ...freshLiveState, mutedSeats: sanitizedMutedSeats };
+        repairedCount += 1;
+      } catch {
+        // Non-blocking mutedSeats cleanup
+      }
+    }
+
+    const conflictingTargets = [...duplicateMembers, ...outOfRangeMembers];
+    if (isModerator && conflictingTargets.length > 0) {
+      for (const target of conflictingTargets) {
+        if (target.userId === uid) continue;
+        if (target.userId === freshRoom.ownerId || target.role === 'host') continue;
+        if (!isOwner && target.role === 'moderator') continue;
+        try {
+          const nextRole: RoomRole = target.role === 'speaker' ? 'listener' : target.role;
+          await updateDoc(doc(db, 'voiceRooms', roomId, 'members', target.userId), {
+            seatNumber: null,
+            role: nextRole,
+            isMuted: true,
+            handRaised: false,
+            isSpeaking: false,
+            updatedAt: serverTimestamp(),
+          });
+          freshMembers = freshMembers.map((m) =>
+            m.userId === target.userId
+              ? { ...m, seatNumber: null, role: nextRole, isMuted: true, isSpeaking: false, handRaised: false }
+              : m
+          );
+          repairedCount += 1;
+        } catch {
+          // Ignore individual member cleanup failures (e.g. concurrent leave)
+        }
+      }
+    }
+
+    if (myMember) {
+      const mySeat = myMember.seatNumber;
+      const seatedOutOfBounds =
+        typeof mySeat === 'number' && (mySeat < 0 || mySeat >= activeSeatCount);
+      const lostSeatConflict =
+        typeof mySeat === 'number' &&
+        !seatedOutOfBounds &&
+        seatMap.get(mySeat)?.userId !== uid;
+      const unseatedWithStaleMicOrRole =
+        mySeat === null &&
+        (!myMember.isMuted || myMember.isSpeaking || myMember.role === 'speaker');
+      const shouldBeMutedOnSeat =
+        typeof mySeat === 'number' &&
+        !seatedOutOfBounds &&
+        !lostSeatConflict &&
+        (myMember.mutedByModerator || sanitizedMutedSeats.includes(mySeat)) &&
+        !myMember.isMuted;
+
+      const selfPatch: Record<string, unknown> = {};
+      if (profile) {
+        const vipLevel = vipLevelFor(profile.vipPoints);
+        const syncedName = cleanStr(profile.displayName, 40, 'عضو');
+        const syncedAvatar = cleanStr(profile.avatarUrl, 350000, '');
+        const syncedFrame = cleanStr(profile.activeFrameId, 64, '');
+        if (myMember.displayName !== syncedName) selfPatch.displayName = syncedName;
+        if (myMember.avatarUrl !== syncedAvatar) selfPatch.avatarUrl = syncedAvatar;
+        if (myMember.vipLevel !== vipLevel) selfPatch.vipLevel = vipLevel;
+        if (myMember.activeFrameId !== syncedFrame) selfPatch.activeFrameId = syncedFrame;
+      }
+
+      if (seatedOutOfBounds || lostSeatConflict || unseatedWithStaleMicOrRole) {
+        const nextRole: RoomRole = myMember.role === 'speaker' ? 'listener' : myMember.role;
+        selfPatch.seatNumber = null;
+        selfPatch.role = nextRole;
+        selfPatch.isMuted = true;
+        selfPatch.handRaised = false;
+        selfPatch.isSpeaking = false;
+      } else if (shouldBeMutedOnSeat) {
+        selfPatch.isMuted = true;
+        selfPatch.isSpeaking = false;
+      }
+
+      if (Object.keys(selfPatch).length > 0) {
+        try {
+          await updateDoc(doc(db, 'voiceRooms', roomId, 'members', uid), {
+            ...selfPatch,
+            updatedAt: serverTimestamp(),
+          });
+          freshMembers = freshMembers.map((m) =>
+            m.userId === uid ? ({ ...m, ...(selfPatch as Partial<RoomMember>) } as RoomMember) : m
+          );
+          repairedCount += 1;
+        } catch {
+          // Non-blocking self member sync
+        }
+      }
+    }
+
+    return {
+      status: 'ok',
+      room: freshRoom,
+      members: freshMembers,
+      liveState: freshLiveState,
+      pkState: freshPkState,
+      repairedCount,
+    };
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('{')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.GET, `voiceRooms/${roomId}`);
+  }
+}
+
 export async function moderateMember(params: {
   roomId: string;
   targetUserId: string;
@@ -1220,6 +1605,25 @@ export async function moderateMember(params: {
           tx.update(roomRef, { memberCount: Math.max(0, cur - 1), updatedAt: serverTimestamp() });
         }
       });
+    }
+
+    if (action === 'kick' || action === 'ban' || action === 'mute' || action === 'unmute' || action === 'remove_from_seat') {
+      void (async () => {
+        try {
+          const idToken = await auth.currentUser?.getIdToken(false);
+          if (!idToken) return;
+          await fetch('/api/livekit/moderate', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify({ roomId, targetUserId, action }),
+          });
+        } catch {
+          // Non-blocking fallback; Firestore state already updated
+        }
+      })();
     }
 
     const actionLabels: Record<typeof action, string> = {
@@ -1347,23 +1751,29 @@ export async function sendGift(params: {
   const resolvedTheme = resolveGiftTheme(params.giftTheme).id;
   const resolvedEffect = resolveGiftMotionEffect(params.giftEffect).id;
 
+  const giftId = makeDocId('gift');
+  const rewardCoins = Math.max(1, Math.floor((totalCoins * 70) / 100));
+  const isSelf = sender.id === recipientId;
+
   const walletRef = doc(db, 'wallets', sender.id);
+  const recipientWalletRef = doc(db, 'wallets', recipientId);
   const profileRef = doc(db, 'profiles', sender.id);
-  const giftRef = doc(db, 'gifts', makeDocId('gift'));
+  const giftRef = doc(db, 'gifts', giftId);
   const txRef = doc(db, 'transactions', makeDocId('tx'));
+  const recipientTxRef = doc(db, 'transactions', `gcredit_${giftId}`);
   const notifRef = doc(db, 'notifications', makeDocId('notif'));
 
   const roomRef = roomId ? doc(db, 'voiceRooms', roomId) : null;
-  const supporterRef =
-    sender.id !== recipientId
-      ? doc(db, 'profiles', recipientId, 'supporters', sender.id)
-      : null;
+  const supporterRef = !isSelf
+    ? doc(db, 'profiles', recipientId, 'supporters', sender.id)
+    : null;
 
   try {
     await runTransaction(db, async (tx) => {
-      const [wSnap, pSnap, rSnap, supSnap] = await Promise.all([
+      const [wSnap, pSnap, wRecipientSnap, rSnap, supSnap] = await Promise.all([
         tx.get(walletRef),
         tx.get(profileRef),
+        !isSelf ? tx.get(recipientWalletRef) : Promise.resolve(null),
         roomRef ? tx.get(roomRef) : Promise.resolve(null),
         supporterRef ? tx.get(supporterRef) : Promise.resolve(null),
       ]);
@@ -1374,12 +1784,30 @@ export async function sendGift(params: {
         throw new Error('رصيدك غير كافٍ لإرسال هذه الهدية.');
       }
 
+      const canCreditDirectly = isSelf || Boolean(wRecipientSnap && wRecipientSnap.exists());
       const currentVip = (pSnap.data().vipPoints as number) || 0;
       const nextVipPoints = Math.min(500000000, currentVip + totalVipBonus);
-      tx.update(walletRef, {
-        balance: balance - totalCoins,
-        updatedAt: serverTimestamp(),
-      });
+
+      if (isSelf) {
+        tx.update(walletRef, {
+          balance: Math.min(500000000, balance - totalCoins + rewardCoins),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        tx.update(walletRef, {
+          balance: balance - totalCoins,
+          updatedAt: serverTimestamp(),
+        });
+        if (wRecipientSnap && wRecipientSnap.exists()) {
+          const recipientBal = (wRecipientSnap.data().balance as number) || 0;
+          tx.update(recipientWalletRef, {
+            balance: Math.min(500000000, recipientBal + rewardCoins),
+            lastGiftCreditId: giftId,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+
       tx.update(profileRef, {
         vipPoints: nextVipPoints,
         updatedAt: serverTimestamp(),
@@ -1401,9 +1829,19 @@ export async function sendGift(params: {
         giftId: gift.id,
         giftName: cleanStr(giftLabel, 60, gift.name),
         coinCost: totalCoins,
-        claimed: false,
+        claimed: canCreditDirectly,
         createdAt: serverTimestamp(),
       });
+      if (canCreditDirectly) {
+        tx.set(recipientTxRef, {
+          userId: recipientId,
+          type: 'gift_received',
+          amount: rewardCoins,
+          title: cleanStr(`استلام هدية ${giftLabel}`, 120, gift.name),
+          details: `من ${cleanStr(sender.displayName, 40, 'عضو')}`,
+          createdAt: serverTimestamp(),
+        });
+      }
       if (supporterRef) {
         const prevSupported = supSnap && supSnap.exists() ? (supSnap.data().totalCoins as number) || 0 : 0;
         tx.set(supporterRef, {
@@ -1413,7 +1851,9 @@ export async function sendGift(params: {
           updatedAt: serverTimestamp(),
         });
       }
-      const notifBase = `أرسل لك ${cleanStr(sender.displayName, 40, 'عضو')} ${giftLabel} بقيمة ${totalCoins.toLocaleString('en-US')} عملة.`;
+      const notifBase = canCreditDirectly
+        ? `أرسل لك ${cleanStr(sender.displayName, 40, 'عضو')} ${giftLabel} وأُضيفت +${rewardCoins.toLocaleString('en-US')} عملة إلى محفظتك تلقائياً.`
+        : `أرسل لك ${cleanStr(sender.displayName, 40, 'عضو')} ${giftLabel} بقيمة ${totalCoins.toLocaleString('en-US')} عملة.`;
       tx.set(notifRef, {
         userId: recipientId,
         title: cleanStr(`وصلتك هدية: ${giftLabel}`, 100, 'هدية جديدة'),
@@ -1452,7 +1892,7 @@ export async function sendGift(params: {
         }
       }
     });
-    if (sender.id !== recipientId) {
+    if (!isSelf) {
       const bonusXp = Math.max(25, Math.min(5000, Math.floor(totalCoins / 10)));
       void incrementActiveRelationXP(sender.id, recipientId, bonusXp);
     }
@@ -1478,7 +1918,7 @@ export async function claimGiftToWallet(giftId: string, uid: string): Promise<nu
       const g = gSnap.data();
       if (g.claimed === true || g.recipientId !== uid) return;
 
-      const reward = Math.max(1, Math.floor(((g.coinCost as number) || 0) * 0.7));
+      const reward = Math.max(1, Math.floor((((g.coinCost as number) || 0) * 70) / 100));
       credited = reward;
       tx.update(giftRef, { claimed: true });
       tx.update(walletRef, {
@@ -1521,7 +1961,7 @@ export async function claimAllGiftsToWallet(giftIds: string[], uid: string): Pro
         if (!gSnap.exists()) continue;
         const g = gSnap.data();
         if (g.claimed === true || g.recipientId !== uid) continue;
-        const reward = Math.max(1, Math.floor(((g.coinCost as number) || 0) * 0.7));
+        const reward = Math.max(1, Math.floor((((g.coinCost as number) || 0) * 70) / 100));
         validRefs.push({ ref: gSnap.ref, reward });
         totalCredited += reward;
       }
@@ -1551,84 +1991,63 @@ export async function claimAllGiftsToWallet(giftIds: string[], uid: string): Pro
   }
 }
 
-export async function buyCoinPack(uid: string, pack: CoinPack): Promise<void> {
-  const walletRef = doc(db, 'wallets', uid);
-  const profileRef = doc(db, 'profiles', uid);
-  const txRef = doc(db, 'transactions', makeDocId('tx'));
-  const notifRef = doc(db, 'notifications', makeDocId('notif'));
-  try {
-    await runTransaction(db, async (tx) => {
-      const wSnap = await tx.get(walletRef);
-      const pSnap = await tx.get(profileRef);
-      if (!wSnap.exists() || !pSnap.exists()) throw new Error('تعذر العثور على المحفظة.');
+function makeIdempotencyKey(prefix: string): string {
+  const rand =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().replace(/-/g, '')
+      : `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+  return `${prefix}_${rand}`;
+}
 
-      const curBal = (wSnap.data().balance as number) || 0;
-      const curVip = (pSnap.data().vipPoints as number) || 0;
-      tx.update(walletRef, {
-        balance: curBal + pack.coins,
-        updatedAt: serverTimestamp(),
-      });
-      tx.update(profileRef, {
-        vipPoints: curVip + pack.vipBonus,
-        updatedAt: serverTimestamp(),
-      });
-      tx.set(txRef, {
-        userId: uid,
-        type: 'topup',
-        amount: pack.coins,
-        title: `شحن باقة ${pack.price}`,
-        details: `+${pack.vipBonus.toLocaleString('en-US')} نقطة VIP`,
-        createdAt: serverTimestamp(),
-      });
-      tx.set(notifRef, {
-        userId: uid,
-        title: 'تم شحن محفظتك بنجاح',
-        body: `أُضيف ${pack.coins.toLocaleString('en-US')} عملة و${pack.vipBonus.toLocaleString('en-US')} نقطة VIP إلى حسابك.`,
-        type: 'vip',
-        isRead: false,
-        createdAt: serverTimestamp(),
-      });
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `wallets/${uid}`);
+export async function buyCoinPack(_uid: string, pack: CoinPack): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('يجب تسجيل الدخول أولاً.');
+  }
+  const idToken = await user.getIdToken(false);
+  const resp = await fetch('/api/wallet/topup', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({
+      productId: pack.productId,
+      idempotencyKey: makeIdempotencyKey('topup'),
+    }),
+  });
+  const data = (await resp.json().catch(() => ({}))) as { error?: string };
+  if (!resp.ok) {
+    throw new Error(
+      data.error ||
+        'الشحن قيد ربط بوابة الدفع الرسمية حالياً. لم يتم تنفيذ أي خصم أو شحن حقيقي للرصيد.'
+    );
   }
 }
 
-export async function subscribePlan(uid: string, plan: SubscriptionPlan): Promise<void> {
-  const walletRef = doc(db, 'wallets', uid);
-  const profileRef = doc(db, 'profiles', uid);
-  const txRef = doc(db, 'transactions', makeDocId('tx'));
-  const today = new Date().toISOString().slice(0, 10);
-  try {
-    await runTransaction(db, async (tx) => {
-      const wSnap = await tx.get(walletRef);
-      const pSnap = await tx.get(profileRef);
-      if (!wSnap.exists() || !pSnap.exists()) throw new Error('تعذر العثور على المحفظة.');
-
-      const curBal = (wSnap.data().balance as number) || 0;
-      const curVip = (pSnap.data().vipPoints as number) || 0;
-      tx.update(walletRef, {
-        balance: curBal + plan.instant,
-        subscriptionTier: plan.tier,
-        subscriptionExpiresAtMs: Date.now() + 30 * 24 * 60 * 60 * 1000,
-        lastDailyClaimDate: today,
-        updatedAt: serverTimestamp(),
-      });
-      tx.update(profileRef, {
-        vipPoints: curVip + plan.vipBonus,
-        updatedAt: serverTimestamp(),
-      });
-      tx.set(txRef, {
-        userId: uid,
-        type: 'subscription',
-        amount: plan.instant,
-        title: `تفعيل اشتراك ${plan.name}`,
-        details: `رصيد فوري + يومي ${plan.daily.toLocaleString('en-US')}`,
-        createdAt: serverTimestamp(),
-      });
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `wallets/${uid}`);
+export async function subscribePlan(_uid: string, plan: SubscriptionPlan): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('يجب تسجيل الدخول أولاً.');
+  }
+  const idToken = await user.getIdToken(false);
+  const resp = await fetch('/api/wallet/subscribe', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({
+      tier: plan.tier,
+      idempotencyKey: makeIdempotencyKey('sub'),
+    }),
+  });
+  const data = (await resp.json().catch(() => ({}))) as { error?: string };
+  if (!resp.ok) {
+    throw new Error(
+      data.error ||
+        'الاشتراكات قيد ربط بوابة الدفع الرسمية حالياً. لم يتم تنفيذ أي خصم أو تفعيل حقيقي.'
+    );
   }
 }
 
@@ -1810,6 +2229,24 @@ export async function createMoment(profile: UserProfile, content: string, tag: s
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, 'moments');
+  }
+}
+
+export async function updateMoment(
+  momentId: string,
+  content: string,
+  tag: string
+): Promise<void> {
+  const cleanContent = cleanStr(content, 600, '');
+  if (!momentId || !cleanContent) return;
+  try {
+    await updateDoc(doc(db, 'moments', momentId), {
+      content: cleanContent,
+      tag: cleanStr(tag, 40, 'لحظتي'),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `moments/${momentId}`);
   }
 }
 
@@ -2523,6 +2960,8 @@ export async function createClub(params: {
       accentHex: cleanStr(params.accentHex, 16, '#D4AF37'),
       memberCount: 1,
       totalScore: 100,
+      weeklyScore: 100,
+      weekKey: currentWarWeekKey(),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -2544,13 +2983,17 @@ export async function createClub(params: {
 export async function joinClub(clubId: string, profile: UserProfile): Promise<void> {
   const clubRef = doc(db, 'clubs', clubId);
   const memberRef = doc(db, 'clubs', clubId, 'members', profile.id);
+  const wk = currentWarWeekKey();
   try {
     await runTransaction(db, async (tx) => {
       const cSnap = await tx.get(clubRef);
       const mSnap = await tx.get(memberRef);
       if (!cSnap.exists() || mSnap.exists()) return;
-      const curCount = (cSnap.data().memberCount as number) || 1;
-      const curScore = (cSnap.data().totalScore as number) || 0;
+      const data = cSnap.data();
+      const curCount = (data.memberCount as number) || 1;
+      const curScore = (data.totalScore as number) || 0;
+      const curWeekKey = (data.weekKey as string) || '';
+      const curWeekly = curWeekKey === wk ? (data.weeklyScore as number) || 0 : 0;
       tx.set(memberRef, {
         userId: profile.id,
         displayName: cleanStr(profile.displayName, 40, 'عضو'),
@@ -2562,11 +3005,46 @@ export async function joinClub(clubId: string, profile: UserProfile): Promise<vo
       tx.update(clubRef, {
         memberCount: curCount + 1,
         totalScore: curScore + 25,
+        weeklyScore: curWeekly + 25,
+        weekKey: wk,
         updatedAt: serverTimestamp(),
       });
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `clubs/${clubId}/members/${profile.id}`);
+  }
+}
+
+export async function contributeToClubWar(
+  clubId: string,
+  uid: string,
+  points: number
+): Promise<boolean> {
+  const safePts = Math.min(500000, Math.max(0, Math.floor(points)));
+  if (!clubId || !uid || safePts <= 0) return false;
+  const clubRef = doc(db, 'clubs', clubId);
+  const memberRef = doc(db, 'clubs', clubId, 'members', uid);
+  const wk = currentWarWeekKey();
+  try {
+    let applied = false;
+    await runTransaction(db, async (tx) => {
+      const [cSnap, mSnap] = await Promise.all([tx.get(clubRef), tx.get(memberRef)]);
+      if (!cSnap.exists() || !mSnap.exists()) return;
+      const data = cSnap.data();
+      const curScore = (data.totalScore as number) || 0;
+      const curWeekKey = (data.weekKey as string) || '';
+      const curWeekly = curWeekKey === wk ? (data.weeklyScore as number) || 0 : 0;
+      tx.update(clubRef, {
+        totalScore: curScore + safePts,
+        weeklyScore: curWeekly + safePts,
+        weekKey: wk,
+        updatedAt: serverTimestamp(),
+      });
+      applied = true;
+    });
+    return applied;
+  } catch {
+    return false;
   }
 }
 
@@ -2706,8 +3184,16 @@ function defaultLiveState(roomId: string, uid: string): Omit<RoomLiveState, 'upd
     videoTitle: '',
     videoSource: '',
     videoKind: 'mp4',
+    videoPlaying: false,
+    videoPositionMs: 0,
+    videoVolume: 75,
+    videoHostName: '',
     musicTrackId: '',
     musicPlaying: false,
+    musicTitle: '',
+    musicDjName: '',
+    musicPositionMs: 0,
+    musicVolume: 65,
     timerEndsAtMs: 0,
     fxName: '',
     fxTriggeredAtMs: 0,
@@ -2718,8 +3204,15 @@ function defaultLiveState(roomId: string, uid: string): Omit<RoomLiveState, 'upd
     pollVotesA: 0,
     pollVotesB: 0,
     mutedSeats: [],
+    ambiencePreset: 'off',
+    ambienceMood: 'none',
+    ambienceIntensity: 65,
+    ambienceDim: 0,
   };
 }
+
+const VALID_AMBIENCE_PRESETS = ['off', 'obsidian', 'aurora', 'sunset', 'neon', 'starlight', 'emerald', 'velvet'] as const;
+const VALID_AMBIENCE_MOODS = ['none', 'sparkles', 'floating_orbs', 'embers', 'rain', 'pulse'] as const;
 
 export async function syncRoomLiveState(
   roomId: string,
@@ -2731,8 +3224,40 @@ export async function syncRoomLiveState(
     await runTransaction(db, async (tx) => {
       const snap = await tx.get(stateRef);
       const base = snap.exists()
-        ? (snap.data() as Omit<RoomLiveState, 'updatedAt'>)
+        ? { ...defaultLiveState(roomId, uid), ...(snap.data() as Omit<RoomLiveState, 'updatedAt'>) }
         : defaultLiveState(roomId, uid);
+      const rawPosMs = Number(patch.musicPositionMs ?? base.musicPositionMs ?? 0);
+      const safePosMs = Number.isFinite(rawPosMs)
+        ? Math.max(0, Math.min(86400000, Math.round(rawPosMs)))
+        : 0;
+      const rawVol = Number(patch.musicVolume ?? base.musicVolume ?? 65);
+      const safeVol = Number.isFinite(rawVol)
+        ? Math.max(0, Math.min(100, Math.round(rawVol)))
+        : 65;
+      const rawVideoPosMs = Number(patch.videoPositionMs ?? base.videoPositionMs ?? 0);
+      const safeVideoPosMs = Number.isFinite(rawVideoPosMs)
+        ? Math.max(0, Math.min(86400000, Math.round(rawVideoPosMs)))
+        : 0;
+      const rawVideoVol = Number(patch.videoVolume ?? base.videoVolume ?? 75);
+      const safeVideoVol = Number.isFinite(rawVideoVol)
+        ? Math.max(0, Math.min(100, Math.round(rawVideoVol)))
+        : 75;
+      const rawAmbPreset = patch.ambiencePreset ?? base.ambiencePreset ?? 'off';
+      const safeAmbPreset = VALID_AMBIENCE_PRESETS.includes(rawAmbPreset as (typeof VALID_AMBIENCE_PRESETS)[number])
+        ? rawAmbPreset
+        : 'off';
+      const rawAmbMood = patch.ambienceMood ?? base.ambienceMood ?? 'none';
+      const safeAmbMood = VALID_AMBIENCE_MOODS.includes(rawAmbMood as (typeof VALID_AMBIENCE_MOODS)[number])
+        ? rawAmbMood
+        : 'none';
+      const rawAmbIntensity = Number(patch.ambienceIntensity ?? base.ambienceIntensity ?? 65);
+      const safeAmbIntensity = Number.isFinite(rawAmbIntensity)
+        ? Math.max(0, Math.min(100, Math.round(rawAmbIntensity)))
+        : 65;
+      const rawAmbDim = Number(patch.ambienceDim ?? base.ambienceDim ?? 0);
+      const safeAmbDim = Number.isFinite(rawAmbDim)
+        ? Math.max(0, Math.min(70, Math.round(rawAmbDim)))
+        : 0;
       const next: Record<string, unknown> = {
         ...base,
         ...patch,
@@ -2741,13 +3266,25 @@ export async function syncRoomLiveState(
         videoTitle: cleanStr((patch.videoTitle ?? base.videoTitle) as string, 100, ''),
         videoSource: cleanStr((patch.videoSource ?? base.videoSource) as string, 500, ''),
         videoKind: (patch.videoKind ?? base.videoKind) === 'youtube' ? 'youtube' : 'mp4',
+        videoPlaying: Boolean(patch.videoPlaying ?? base.videoPlaying ?? false),
+        videoPositionMs: safeVideoPosMs,
+        videoVolume: safeVideoVol,
+        videoHostName: cleanStr((patch.videoHostName ?? base.videoHostName) as string, 40, ''),
         musicTrackId: cleanStr((patch.musicTrackId ?? base.musicTrackId) as string, 64, ''),
+        musicTitle: cleanStr((patch.musicTitle ?? base.musicTitle) as string, 100, ''),
+        musicDjName: cleanStr((patch.musicDjName ?? base.musicDjName) as string, 40, ''),
+        musicPositionMs: safePosMs,
+        musicVolume: safeVol,
         fxName: cleanStr((patch.fxName ?? base.fxName) as string, 40, ''),
         pollId: cleanStr((patch.pollId ?? base.pollId) as string, 64, ''),
         pollQuestion: cleanStr((patch.pollQuestion ?? base.pollQuestion) as string, 120, ''),
         pollOptionA: cleanStr((patch.pollOptionA ?? base.pollOptionA) as string, 40, ''),
         pollOptionB: cleanStr((patch.pollOptionB ?? base.pollOptionB) as string, 40, ''),
         mutedSeats: ((patch.mutedSeats ?? base.mutedSeats) || []).slice(0, 16),
+        ambiencePreset: safeAmbPreset,
+        ambienceMood: safeAmbMood,
+        ambienceIntensity: safeAmbIntensity,
+        ambienceDim: safeAmbDim,
         updatedAt: serverTimestamp(),
       };
       tx.set(stateRef, next);
@@ -2976,9 +3513,9 @@ export async function adminSetUserVip(params: {
 
   let nextPoints = 0;
   if (typeof customPoints === 'number' && !Number.isNaN(customPoints)) {
-    nextPoints = Math.max(0, Math.min(1000000000, Math.floor(customPoints)));
+    nextPoints = Math.max(0, Math.min(2000000000, Math.floor(customPoints)));
   } else {
-    const safeLevel = Math.max(0, Math.min(21, Math.floor(level ?? 0)));
+    const safeLevel = Math.max(0, Math.min(23, Math.floor(level ?? 0)));
     nextPoints = safeLevel === 0 ? 0 : VIP_LEVELS[safeLevel - 1].totalPoints;
   }
 
@@ -3057,6 +3594,51 @@ export async function adminSetUserRole(params: {
       targetId: target.id,
       targetName: cleanStr(target.displayName, 60, 'عضو'),
       details: cleanStr(`تعيين الرتبة إلى ${roleNames[role]}`, 240),
+      createdAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `profiles/${target.id}`);
+  }
+}
+
+export async function adminSetUserStaffBadge(params: {
+  actor: UserProfile;
+  target: UserProfile;
+  staffBadgeId: StaffBadgeId;
+  staffBadgeTitle?: string;
+}): Promise<void> {
+  const { actor, target, staffBadgeId } = params;
+  const cleanedTitle = cleanStr(params.staffBadgeTitle, 32, '');
+  const resolved = resolveStaffBadge(staffBadgeId, cleanedTitle);
+
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'profiles', target.id), {
+      staffBadgeId,
+      staffBadgeTitle: staffBadgeId === 'none' ? '' : cleanedTitle,
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'notifications', makeDocId('notif')), {
+      userId: target.id,
+      title: resolved ? 'منح بنر إداري رسمي' : 'تحديث الشارة الإدارية',
+      body: resolved
+        ? `مبروك! منحتك الإدارة البنر الرسمي: ${resolved.displayTitle}.`
+        : 'تمت إزالة البنر الإداري الرسمي من ملفك الشخصي.',
+      type: 'system',
+      isRead: false,
+      createdAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'adminLogs', makeDocId('adm')), {
+      actorId: actor.id,
+      actorName: cleanStr(actor.displayName, 40, 'الإدارة'),
+      action: resolved ? 'منح بنر إداري' : 'إزالة بنر إداري',
+      targetId: target.id,
+      targetName: cleanStr(target.displayName, 60, 'عضو'),
+      details: cleanStr(
+        resolved ? `منح بنر: ${resolved.displayTitle}` : 'إزالة البنر الإداري من البروفايل',
+        240
+      ),
       createdAt: serverTimestamp(),
     });
     await batch.commit();
@@ -3412,6 +3994,157 @@ export async function adminDeleteRoom(params: {
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `voiceRooms/${room.id}`);
+  }
+}
+
+export async function adminBroadcastNotification(params: {
+  actor: UserProfile;
+  title: string;
+  body: string;
+  type?: 'system' | 'room' | 'vip';
+  audience?: 'all' | 'vip';
+  onProgress?: (sent: number, total: number) => void;
+}): Promise<{ sentCount: number; targetCount: number }> {
+  const { actor, type = 'system', audience = 'all', onProgress } = params;
+  const cleanTitle = cleanStr(params.title, 100);
+  const cleanBody = cleanStr(params.body, 300);
+
+  if (!cleanTitle) {
+    throw new Error('يرجى كتابة عنوان الإشعار أولاً.');
+  }
+  if (!cleanBody) {
+    throw new Error('يرجى كتابة نص الإشعار أولاً.');
+  }
+
+  try {
+    const snap = await getDocs(query(collection(db, 'profiles'), limit(500)));
+    const recipients = snap.docs
+      .map((d) => ({ ...(d.data() as UserProfile), id: d.id }))
+      .filter((u) => {
+        if (u.isBanned) return false;
+        if (audience === 'vip') return vipLevelFor(u.vipPoints || 0) > 0;
+        return true;
+      });
+
+    const targetCount = recipients.length;
+    if (targetCount === 0) {
+      throw new Error(
+        audience === 'vip'
+          ? 'لا يوجد أعضاء VIP نشطون لإرسال الإشعار إليهم حالياً.'
+          : 'لا يوجد أعضاء نشطون لإرسال الإشعار إليهم حالياً.'
+      );
+    }
+
+    const CHUNK_SIZE = 400;
+    let sentCount = 0;
+
+    for (let i = 0; i < recipients.length; i += CHUNK_SIZE) {
+      const chunk = recipients.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const user of chunk) {
+        const notifId = makeDocId('notif');
+        batch.set(doc(db, 'notifications', notifId), {
+          userId: user.id,
+          title: cleanTitle,
+          body: cleanBody,
+          type,
+          isRead: false,
+          createdAt: serverTimestamp(),
+        });
+      }
+      const isLastChunk = i + CHUNK_SIZE >= recipients.length;
+      if (isLastChunk) {
+        batch.set(doc(db, 'adminLogs', makeDocId('adm')), {
+          actorId: actor.id,
+          actorName: cleanStr(actor.displayName, 40, 'الإدارة'),
+          action: 'إشعار عام',
+          targetId: audience === 'vip' ? 'broadcast_vip' : 'broadcast_all',
+          targetName: audience === 'vip' ? 'أعضاء VIP' : 'جميع الأعضاء',
+          details: cleanStr(
+            `إرسال "${cleanTitle}" إلى ${targetCount} عضو`,
+            240
+          ),
+          createdAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+      sentCount += chunk.length;
+      onProgress?.(sentCount, targetCount);
+    }
+
+    return { sentCount, targetCount };
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('يرجى كتابة') || error.message.includes('لا يوجد أعضاء'))
+    ) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.WRITE, 'notifications');
+    return { sentCount: 0, targetCount: 0 };
+  }
+}
+
+export async function adminSetAllRoomsActive(params: {
+  actor: UserProfile;
+  isActive: boolean;
+  rooms?: VoiceRoom[];
+  onProgress?: (done: number, total: number) => void;
+}): Promise<{ updatedCount: number }> {
+  const { actor, isActive, rooms, onProgress } = params;
+  try {
+    let targetIds: string[] = [];
+    if (rooms && rooms.length > 0) {
+      targetIds = rooms.filter((r) => Boolean(r.isActive) !== isActive).map((r) => r.id);
+    } else {
+      const snap = await getDocs(
+        query(collection(db, 'voiceRooms'), where('isActive', '==', !isActive), limit(200))
+      );
+      targetIds = snap.docs.map((d) => d.id);
+    }
+
+    if (targetIds.length === 0) {
+      return { updatedCount: 0 };
+    }
+
+    const CHUNK_SIZE = 400;
+    let updatedCount = 0;
+
+    for (let i = 0; i < targetIds.length; i += CHUNK_SIZE) {
+      const chunk = targetIds.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const roomId of chunk) {
+        batch.update(doc(db, 'voiceRooms', roomId), {
+          isActive,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      const isLastChunk = i + CHUNK_SIZE >= targetIds.length;
+      if (isLastChunk) {
+        batch.set(doc(db, 'adminLogs', makeDocId('adm')), {
+          actorId: actor.id,
+          actorName: cleanStr(actor.displayName, 40, 'الإدارة'),
+          action: isActive ? 'تفعيل الغرف' : 'تعطيل الغرف',
+          targetId: 'bulk_rooms',
+          targetName: 'جميع الغرف',
+          details: cleanStr(
+            isActive
+              ? `إعادة تفعيل ${targetIds.length} غرفة متوقفة`
+              : `تعطيل ${targetIds.length} غرفة نشطة مؤقتاً`,
+            240
+          ),
+          createdAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+      updatedCount += chunk.length;
+      onProgress?.(updatedCount, targetIds.length);
+    }
+
+    return { updatedCount };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, 'voiceRooms');
+    return { updatedCount: 0 };
   }
 }
 
@@ -4091,6 +4824,487 @@ export async function placeFfCatBet(params: {
   }
 }
 
+export async function deleteReadNotifications(notifIds: string[]): Promise<void> {
+  if (notifIds.length === 0) return;
+  try {
+    const batch = writeBatch(db);
+    notifIds.slice(0, 45).forEach((id) => {
+      batch.delete(doc(db, 'notifications', id));
+    });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'notifications');
+  }
+}
 
+export async function sendRoomInviteNotification(params: {
+  sender: UserProfile;
+  targetUserId: string;
+  roomId: string;
+  roomTitle: string;
+}): Promise<void> {
+  try {
+    await setDoc(doc(db, 'notifications', makeDocId('notif')), {
+      userId: params.targetUserId,
+      title: 'دعوة للانضمام إلى غرفة صوتية',
+      body: cleanStr(`${params.sender.displayName} يدعوك للانضمام إلى "${params.roomTitle}".`, 300),
+      type: 'room',
+      severity: 'info',
+      roomId: cleanStr(params.roomId, 128),
+      senderId: cleanStr(params.sender.id, 128),
+      actionLabel: 'دخول الغرفة',
+      isRead: false,
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, 'notifications');
+  }
+}
 
+export function subscribeSecurityConfig(
+  onChange: (cfg: SecurityConfig) => void
+): () => void {
+  return onSnapshot(
+    doc(db, 'system', 'securityConfig'),
+    (snap) => {
+      if (!snap.exists()) {
+        onChange(DEFAULT_SECURITY_CONFIG);
+        return;
+      }
+      const data = snap.data() as Partial<SecurityConfig>;
+      onChange({
+        antiSpamEnabled: Boolean(data.antiSpamEnabled ?? DEFAULT_SECURITY_CONFIG.antiSpamEnabled),
+        maxMessagesPer10s: Number.isFinite(Number(data.maxMessagesPer10s))
+          ? Math.max(2, Math.min(20, Math.round(Number(data.maxMessagesPer10s))))
+          : DEFAULT_SECURITY_CONFIG.maxMessagesPer10s,
+        autoMuteSeconds: Number.isFinite(Number(data.autoMuteSeconds))
+          ? Math.max(10, Math.min(600, Math.round(Number(data.autoMuteSeconds))))
+          : DEFAULT_SECURITY_CONFIG.autoMuteSeconds,
+        blockDuplicateMessages: Boolean(
+          data.blockDuplicateMessages ?? DEFAULT_SECURITY_CONFIG.blockDuplicateMessages
+        ),
+        blockExternalLinks: Boolean(
+          data.blockExternalLinks ?? DEFAULT_SECURITY_CONFIG.blockExternalLinks
+        ),
+        autoBanStrikeLimit: Number.isFinite(Number(data.autoBanStrikeLimit))
+          ? Math.max(2, Math.min(10, Math.round(Number(data.autoBanStrikeLimit))))
+          : DEFAULT_SECURITY_CONFIG.autoBanStrikeLimit,
+        updatedBy: data.updatedBy,
+        updatedAt: data.updatedAt,
+      });
+    },
+    () => {
+      onChange(DEFAULT_SECURITY_CONFIG);
+    }
+  );
+}
 
+export async function adminUpdateSecurityConfig(params: {
+  actor: UserProfile;
+  config: Omit<SecurityConfig, 'updatedBy' | 'updatedAt'>;
+}): Promise<void> {
+  const { actor, config } = params;
+  const normalized = {
+    antiSpamEnabled: Boolean(config.antiSpamEnabled),
+    maxMessagesPer10s: Math.max(2, Math.min(20, Math.round(config.maxMessagesPer10s))),
+    autoMuteSeconds: Math.max(10, Math.min(600, Math.round(config.autoMuteSeconds))),
+    blockDuplicateMessages: Boolean(config.blockDuplicateMessages),
+    blockExternalLinks: Boolean(config.blockExternalLinks),
+    autoBanStrikeLimit: Math.max(2, Math.min(10, Math.round(config.autoBanStrikeLimit))),
+    updatedBy: actor.id,
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'system', 'securityConfig'), normalized);
+    batch.set(doc(db, 'adminLogs', makeDocId('adm')), {
+      actorId: actor.id,
+      actorName: cleanStr(actor.displayName, 40, 'الإدارة'),
+      action: 'تحديث سياسة الحماية',
+      targetId: 'securityConfig',
+      targetName: 'حماية السبام والأمان',
+      details: cleanStr(
+        `السبام: ${normalized.antiSpamEnabled ? 'مفعّل' : 'متوقف'} · الحد: ${normalized.maxMessagesPer10s}/10ث · تهدئة: ${normalized.autoMuteSeconds}ث · سقف الإنذارات: ${normalized.autoBanStrikeLimit}`,
+        240
+      ),
+      createdAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'system/securityConfig');
+  }
+}
+
+export function subscribeStaffPermissions(
+  targetId: 'moderator' | 'member',
+  onChange: (perms: AppPermissionFlags) => void
+): () => void {
+  return onSnapshot(
+    doc(db, 'staffPermissions', targetId),
+    (snap) => {
+      if (!snap.exists()) {
+        onChange(ROLE_DEFAULT_PERMISSIONS[targetId]);
+        return;
+      }
+      const d = snap.data() as Partial<AppPermissionFlags>;
+      const fallback = ROLE_DEFAULT_PERMISSIONS[targetId];
+      onChange({
+        canManageReports: Boolean(d.canManageReports ?? fallback.canManageReports),
+        canIssueWarnings: Boolean(d.canIssueWarnings ?? fallback.canIssueWarnings),
+        canBanUsers: Boolean(d.canBanUsers ?? fallback.canBanUsers),
+        canManageRooms: Boolean(d.canManageRooms ?? fallback.canManageRooms),
+        canEditVipAndCoins: Boolean(d.canEditVipAndCoins ?? fallback.canEditVipAndCoins),
+        canEditRolesAndBanners: Boolean(d.canEditRolesAndBanners ?? fallback.canEditRolesAndBanners),
+        canEditPublicId: Boolean(d.canEditPublicId ?? fallback.canEditPublicId),
+        canManageSecurityPolicy: Boolean(d.canManageSecurityPolicy ?? fallback.canManageSecurityPolicy),
+        canViewAuditLog: Boolean(d.canViewAuditLog ?? fallback.canViewAuditLog),
+      });
+    },
+    () => {
+      onChange(ROLE_DEFAULT_PERMISSIONS[targetId]);
+    }
+  );
+}
+
+export async function adminUpdateStaffPermissions(params: {
+  actor: UserProfile;
+  targetId: 'moderator' | 'member';
+  permissions: AppPermissionFlags;
+}): Promise<void> {
+  const { actor, targetId, permissions } = params;
+  const label = targetId === 'moderator' ? 'رتبة المشرفين' : 'رتبة الأعضاء';
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'staffPermissions', targetId), {
+      targetId,
+      canManageReports: Boolean(permissions.canManageReports),
+      canIssueWarnings: Boolean(permissions.canIssueWarnings),
+      canBanUsers: Boolean(permissions.canBanUsers),
+      canManageRooms: Boolean(permissions.canManageRooms),
+      canEditVipAndCoins: Boolean(permissions.canEditVipAndCoins),
+      canEditRolesAndBanners: Boolean(permissions.canEditRolesAndBanners),
+      canEditPublicId: Boolean(permissions.canEditPublicId),
+      canManageSecurityPolicy: Boolean(permissions.canManageSecurityPolicy),
+      canViewAuditLog: Boolean(permissions.canViewAuditLog),
+      updatedBy: actor.id,
+      updatedAt: serverTimestamp(),
+    });
+    const enabledCount = Object.values(permissions).filter(Boolean).length;
+    batch.set(doc(db, 'adminLogs', makeDocId('adm')), {
+      actorId: actor.id,
+      actorName: cleanStr(actor.displayName, 40, 'الإدارة'),
+      action: 'تحديث صلاحيات الرتب',
+      targetId,
+      targetName: label,
+      details: cleanStr(`تفعيل ${enabledCount} من أصل 9 صلاحيات إدارية لـ ${label}`, 240),
+      createdAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `staffPermissions/${targetId}`);
+  }
+}
+
+export const WARNING_SEVERITY_LABELS: Record<WarningSeverity, string> = {
+  notice: 'تنبيه ودي',
+  warning: 'إنذار رسمي',
+  strike: 'مخالفة مسجلة',
+  temp_ban: 'إيقاف مؤقت',
+};
+
+export async function adminIssueUserWarning(params: {
+  actor: UserProfile;
+  target: UserProfile;
+  severity: WarningSeverity;
+  category: WarningCategory;
+  reason: string;
+  autoBanStrikeLimit?: number;
+}): Promise<{ strikeNumber: number; autoBanned: boolean }> {
+  const { actor, target, severity, category } = params;
+  const cleanedReason = cleanStr(params.reason, 240, 'مخالفة سياسات الاستخدام والمجتمع');
+  const limitCount = Math.max(2, Math.min(10, Math.round(params.autoBanStrikeLimit || 3)));
+
+  try {
+    const existingSnap = await getDocs(
+      query(
+        collection(db, 'userWarnings'),
+        where('userId', '==', target.id),
+        where('isActive', '==', true),
+        limit(20)
+      )
+    );
+    const activeCount = existingSnap.size;
+    const nextStrikeNumber = Math.min(10, activeCount + 1);
+    const shouldAutoBan =
+      severity === 'temp_ban' ||
+      (severity === 'strike' && nextStrikeNumber >= limitCount && target.role !== 'admin');
+
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'userWarnings', makeDocId('wrn')), {
+      userId: target.id,
+      issuerId: actor.id,
+      issuerName: cleanStr(actor.displayName, 40, 'الإدارة'),
+      severity,
+      category,
+      reason: cleanedReason,
+      strikeNumber: nextStrikeNumber,
+      isActive: true,
+      createdAt: serverTimestamp(),
+    });
+
+    if (shouldAutoBan) {
+      batch.update(doc(db, 'profiles', target.id), {
+        isBanned: true,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    batch.set(doc(db, 'notifications', makeDocId('notif')), {
+      userId: target.id,
+      title: shouldAutoBan
+        ? 'تم إيقاف الحساب تلقائياً'
+        : `${WARNING_SEVERITY_LABELS[severity]} (#${nextStrikeNumber})`,
+      body: cleanStr(
+        shouldAutoBan
+          ? `السبب: ${cleanedReason}. تم الوصول للحد الأقصى للإنذارات (${nextStrikeNumber}/${limitCount}).`
+          : `السبب: ${cleanedReason}. يرجى الالتزام بقواعد المجتمع لتجنب تصعيد الإجراء.`,
+        300
+      ),
+      type: shouldAutoBan ? 'security' : 'warning',
+      severity: shouldAutoBan || severity === 'strike' ? 'critical' : 'warning',
+      isRead: false,
+      createdAt: serverTimestamp(),
+    });
+
+    batch.set(doc(db, 'adminLogs', makeDocId('adm')), {
+      actorId: actor.id,
+      actorName: cleanStr(actor.displayName, 40, 'الإدارة'),
+      action: shouldAutoBan ? 'إنذار وتصعيد حظر' : `إصدار ${WARNING_SEVERITY_LABELS[severity]}`,
+      targetId: target.id,
+      targetName: cleanStr(target.displayName, 60, 'عضو'),
+      details: cleanStr(
+        `المخالفة #${nextStrikeNumber} (${category}): ${cleanedReason}${shouldAutoBan ? ' — تم تفعيل الإيقاف التلقائي' : ''}`,
+        240
+      ),
+      createdAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+    return { strikeNumber: nextStrikeNumber, autoBanned: shouldAutoBan };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'userWarnings');
+  }
+}
+
+export async function adminRevokeUserWarning(params: {
+  actor: UserProfile;
+  warning: UserWarning;
+  targetName: string;
+}): Promise<void> {
+  const { actor, warning, targetName } = params;
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'userWarnings', warning.id), { isActive: false });
+    batch.set(doc(db, 'notifications', makeDocId('notif')), {
+      userId: warning.userId,
+      title: 'إلغاء إنذار سابق',
+      body: cleanStr(`قامت الإدارة بإلغاء الإنذار السابق (${warning.reason}).`, 300),
+      type: 'security',
+      severity: 'info',
+      isRead: false,
+      createdAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'adminLogs', makeDocId('adm')), {
+      actorId: actor.id,
+      actorName: cleanStr(actor.displayName, 40, 'الإدارة'),
+      action: 'إلغاء إنذار',
+      targetId: warning.userId,
+      targetName: cleanStr(targetName, 60, 'عضو'),
+      details: cleanStr(`إلغاء المخالفة #${warning.strikeNumber}: ${warning.reason}`, 240),
+      createdAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `userWarnings/${warning.id}`);
+  }
+}
+
+export function subscribeUserWarnings(
+  userId: string,
+  onChange: (warnings: UserWarning[]) => void
+): () => void {
+  return onSnapshot(
+    query(collection(db, 'userWarnings'), where('userId', '==', userId), limit(30)),
+    (snap) => {
+      const items = snap.docs
+        .map((d) => ({ ...(d.data() as Omit<UserWarning, 'id'>), id: d.id }))
+        .sort((a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt));
+      onChange(items);
+    },
+    () => {
+      onChange([]);
+    }
+  );
+}
+
+export function subscribeRecentWarnings(
+  onChange: (warnings: UserWarning[]) => void
+): () => void {
+  return onSnapshot(
+    query(collection(db, 'userWarnings'), orderBy('createdAt', 'desc'), limit(40)),
+    (snap) => {
+      onChange(
+        snap.docs.map((d) => ({ ...(d.data() as Omit<UserWarning, 'id'>), id: d.id }))
+      );
+    },
+    () => {
+      onChange([]);
+    }
+  );
+}
+
+function sanitizeSafeDocId(raw: string, fallbackPrefix: string): string {
+  const cleaned = String(raw || '')
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 128);
+  return cleaned.length > 0 ? cleaned : makeDocId(fallbackPrefix);
+}
+
+export async function debitFarmBetToWallet(params: {
+  uid: string;
+  amount: number;
+  roundId: number;
+  ticketId: string;
+  betLabel: string;
+}): Promise<void> {
+  const safeAmount = Math.min(10_000_000, Math.max(0, Math.floor(params.amount)));
+  if (!params.uid || safeAmount <= 0) return;
+
+  const walletRef = doc(db, 'wallets', params.uid);
+  const txDocId = sanitizeSafeDocId(`fb_${params.ticketId}`, 'fb');
+  const txRef = doc(db, 'transactions', txDocId);
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const existingTx = await tx.get(txRef);
+      if (existingTx.exists()) return;
+
+      const wSnap = await tx.get(walletRef);
+      if (!wSnap.exists()) {
+        throw new Error('تعذر العثور على المحفظة.');
+      }
+
+      const curBal = (wSnap.data().balance as number) || 0;
+      if (curBal < safeAmount) {
+        throw new Error('رصيدك لا يكفي لهذا الرهان.');
+      }
+
+      tx.update(walletRef, {
+        balance: curBal - safeAmount,
+        updatedAt: serverTimestamp(),
+      });
+      tx.set(txRef, {
+        userId: params.uid,
+        type: 'game_bet',
+        amount: -safeAmount,
+        title: 'رهان لعبة المزرعة',
+        details: cleanStr(
+          `جولة #${params.roundId} — ${params.betLabel}`,
+          240,
+          `جولة #${params.roundId}`
+        ),
+        createdAt: serverTimestamp(),
+      });
+    });
+  } catch (error) {
+    if (error instanceof Error && (error.message.includes('رصيدك') || error.message.includes('المحفظة'))) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.WRITE, `wallets/${params.uid}`);
+  }
+}
+
+export async function creditFarmWinToWallet(params: {
+  profile: UserProfile;
+  voucher: FarmClaimVoucher;
+  outcomeName: string;
+  roomId?: string;
+}): Promise<number> {
+  const uid = params.profile.id;
+  const safePayout = Math.min(10_000_000, Math.max(0, Math.floor(params.voucher.payout)));
+  if (!uid || safePayout <= 0) return 0;
+
+  const walletRef = doc(db, 'wallets', uid);
+  const txDocId = sanitizeSafeDocId(`fw_${params.voucher.roundId}_${uid}`, 'fw');
+  const txRef = doc(db, 'transactions', txDocId);
+  let creditedAmount = 0;
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const existingTx = await tx.get(txRef);
+      if (existingTx.exists()) return;
+
+      const wSnap = await tx.get(walletRef);
+      if (!wSnap.exists()) return;
+
+      const curBal = (wSnap.data().balance as number) || 0;
+      const nextBal = Math.min(500_000_000, curBal + safePayout);
+      const actualAdded = Math.max(0, nextBal - curBal);
+
+      tx.update(walletRef, {
+        balance: nextBal,
+        updatedAt: serverTimestamp(),
+      });
+      tx.set(txRef, {
+        userId: uid,
+        type: 'game_win',
+        amount: safePayout,
+        title:
+          params.voucher.jackpotWon > 0
+            ? 'ربح الجائزة الكبرى — المزرعة'
+            : 'أرباح لعبة المزرعة',
+        details: cleanStr(
+          params.voucher.jackpotWon > 0
+            ? `جولة #${params.voucher.roundId} (${params.outcomeName}) + وعاء ${params.voucher.jackpotWon.toLocaleString('en-US')}`
+            : `جولة #${params.voucher.roundId} — ${params.outcomeName}`,
+          240,
+          `جولة #${params.voucher.roundId}`
+        ),
+        createdAt: serverTimestamp(),
+      });
+      creditedAmount = actualAdded > 0 ? safePayout : 0;
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `wallets/${uid}`);
+  }
+
+  const cleanRoomId = cleanStr(params.roomId, 128, '');
+  const isBigWin =
+    safePayout >= FARM_JACKPOT_CONFIG.bigWinThreshold || params.voucher.jackpotWon > 0;
+  if (creditedAmount > 0 && cleanRoomId && isBigWin) {
+    try {
+      const msgDocId = sanitizeSafeDocId(`farmwin_${params.voucher.roundId}_${uid}`, 'farmwin');
+      const playerName = cleanStr(params.profile.displayName, 40, 'لاعب');
+      const text =
+        params.voucher.jackpotWon > 0
+          ? `🏆 اقتنص ${playerName} الجائزة الكبرى في لعبة المزرعة (${params.outcomeName}) وربح ${safePayout.toLocaleString('en-US')} عملة!`
+          : `🌾 فوز كبير! حقق ${playerName} ${safePayout.toLocaleString('en-US')} عملة في لعبة المزرعة (${params.outcomeName})`;
+      await setDoc(doc(db, 'voiceRooms', cleanRoomId, 'messages', msgDocId), {
+        senderId: uid,
+        senderName: playerName,
+        senderVipLevel: vipLevelFor(params.profile.vipPoints),
+        text: cleanStr(text, 500, 'فوز كبير في لعبة المزرعة!'),
+        type: 'system',
+        giftName: 'farm_big_win',
+        giftCoins: safePayout,
+        recipientName: '',
+        createdAt: serverTimestamp(),
+      });
+    } catch {
+      // Non-blocking: wallet payout has already succeeded even if user left the room
+    }
+  }
+
+  return creditedAmount;
+}

@@ -24,6 +24,8 @@
         "vipPoints": { "type": "integer" },
         "activeFrameId": { "type": "string", "maxLength": 64 },
         "activeEntryEffectId": { "type": "string", "maxLength": 64 },
+        "staffBadgeId": { "type": "string", "enum": ["none", "founder", "director", "admin_official", "supervisor", "support", "events"] },
+        "staffBadgeTitle": { "type": "string", "maxLength": 32 },
         "role": { "type": "string", "enum": ["member", "moderator", "admin"] },
         "isBanned": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -53,6 +55,7 @@
         "subscriptionTier": { "type": "string", "enum": ["none", "gold", "platinum", "diamond"] },
         "subscriptionExpiresAtMs": { "type": "integer" },
         "lastDailyClaimDate": { "type": "string", "maxLength": 20 },
+        "lastGiftCreditId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -87,6 +90,9 @@
         "seatPermission": { "type": "string", "enum": ["all", "members"] },
         "chatPermission": { "type": "string", "enum": ["all", "members", "moderators"] },
         "modPermissions": { "type": "object" },
+        "hostSeatReserved": { "type": "boolean" },
+        "vipSeatIndex": { "type": "integer" },
+        "vipSeatMinLevel": { "type": "integer" },
         "announcement": { "type": "string", "maxLength": 300 },
         "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerName": { "type": "string", "minLength": 1, "maxLength": 40 },
@@ -333,7 +339,11 @@
         "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "title": { "type": "string", "minLength": 1, "maxLength": 100 },
         "body": { "type": "string", "minLength": 1, "maxLength": 300 },
-        "type": { "type": "string", "enum": ["system", "gift", "friend", "vip", "room", "relation"] },
+        "type": { "type": "string", "enum": ["system", "gift", "friend", "vip", "room", "relation", "warning", "security", "reply"] },
+        "severity": { "type": "string", "enum": ["info", "warning", "critical"] },
+        "roomId": { "type": "string", "maxLength": 128 },
+        "senderId": { "type": "string", "maxLength": 128 },
+        "actionLabel": { "type": "string", "maxLength": 40 },
         "isRead": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
@@ -459,6 +469,8 @@
         "accentHex": { "type": "string", "maxLength": 16 },
         "memberCount": { "type": "integer" },
         "totalScore": { "type": "integer" },
+        "weeklyScore": { "type": "integer" },
+        "weekKey": { "type": "string", "maxLength": 16 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -534,8 +546,16 @@
         "videoTitle": { "type": "string", "maxLength": 100 },
         "videoSource": { "type": "string", "maxLength": 500 },
         "videoKind": { "type": "string", "enum": ["mp4", "youtube"] },
+        "videoPlaying": { "type": "boolean" },
+        "videoPositionMs": { "type": "integer" },
+        "videoVolume": { "type": "integer" },
+        "videoHostName": { "type": "string", "maxLength": 40 },
         "musicTrackId": { "type": "string", "maxLength": 64 },
         "musicPlaying": { "type": "boolean" },
+        "musicTitle": { "type": "string", "maxLength": 100 },
+        "musicDjName": { "type": "string", "maxLength": 40 },
+        "musicPositionMs": { "type": "integer" },
+        "musicVolume": { "type": "integer" },
         "timerEndsAtMs": { "type": "integer" },
         "fxName": { "type": "string", "maxLength": 40 },
         "fxTriggeredAtMs": { "type": "integer" },
@@ -546,6 +566,10 @@
         "pollVotesA": { "type": "integer" },
         "pollVotesB": { "type": "integer" },
         "mutedSeats": { "type": "array" },
+        "ambiencePreset": { "type": "string", "enum": ["off", "obsidian", "aurora", "sunset", "neon", "starlight", "emerald", "velvet"] },
+        "ambienceMood": { "type": "string", "enum": ["none", "sparkles", "floating_orbs", "embers", "rain", "pulse"] },
+        "ambienceIntensity": { "type": "integer" },
+        "ambienceDim": { "type": "integer" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["roomId", "updatedBy", "videoMode", "videoTitle", "videoSource", "videoKind", "musicTrackId", "musicPlaying", "timerEndsAtMs", "fxName", "fxTriggeredAtMs", "pollId", "pollQuestion", "pollOptionA", "pollOptionB", "pollVotesA", "pollVotesB", "mutedSeats", "updatedAt"]
@@ -671,6 +695,59 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "followerId", "targetId", "createdAt"]
+    },
+    "UserWarning": {
+      "title": "UserWarning",
+      "description": "Graduated warning or strike issued to a user account by administration or auto-moderation.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "issuerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "issuerName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "severity": { "type": "string", "enum": ["notice", "warning", "strike", "temp_ban"] },
+        "category": { "type": "string", "enum": ["spam", "harassment", "hate", "sexual", "violence", "other"] },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "strikeNumber": { "type": "integer" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "issuerId", "issuerName", "severity", "category", "reason", "strikeNumber", "isActive", "createdAt"]
+    },
+    "SecurityConfig": {
+      "title": "SecurityConfig",
+      "description": "Global automatic anti-spam protection and moderation thresholds.",
+      "type": "object",
+      "properties": {
+        "antiSpamEnabled": { "type": "boolean" },
+        "maxMessagesPer10s": { "type": "integer" },
+        "autoMuteSeconds": { "type": "integer" },
+        "blockDuplicateMessages": { "type": "boolean" },
+        "blockExternalLinks": { "type": "boolean" },
+        "autoBanStrikeLimit": { "type": "integer" },
+        "updatedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["antiSpamEnabled", "maxMessagesPer10s", "autoMuteSeconds", "blockDuplicateMessages", "blockExternalLinks", "autoBanStrikeLimit", "updatedBy", "updatedAt"]
+    },
+    "StaffPermissionSet": {
+      "title": "StaffPermissionSet",
+      "description": "Granular permission overrides configured per administrative rank or staff member.",
+      "type": "object",
+      "properties": {
+        "targetId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "canManageReports": { "type": "boolean" },
+        "canIssueWarnings": { "type": "boolean" },
+        "canBanUsers": { "type": "boolean" },
+        "canManageRooms": { "type": "boolean" },
+        "canEditVipAndCoins": { "type": "boolean" },
+        "canEditRolesAndBanners": { "type": "boolean" },
+        "canEditPublicId": { "type": "boolean" },
+        "canManageSecurityPolicy": { "type": "boolean" },
+        "canViewAuditLog": { "type": "boolean" },
+        "updatedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["targetId", "canManageReports", "canIssueWarnings", "canBanUsers", "canManageRooms", "canEditVipAndCoins", "canEditRolesAndBanners", "canEditPublicId", "canManageSecurityPolicy", "canViewAuditLog", "updatedBy", "updatedAt"]
     }
   },
   "firestore": {
@@ -841,6 +918,18 @@
     "/userFollows/{followId}": {
       "schema": { "$ref": "#/entities/UserFollow" },
       "description": "Public follower/following edges powering profile follower counts and follow actions."
+    },
+    "/userWarnings/{warningId}": {
+      "schema": { "$ref": "#/entities/UserWarning" },
+      "description": "Graduated warnings and strikes issued against user accounts."
+    },
+    "/system/securityConfig": {
+      "schema": { "$ref": "#/entities/SecurityConfig" },
+      "description": "Global anti-spam and auto-moderation configuration."
+    },
+    "/staffPermissions/{permId}": {
+      "schema": { "$ref": "#/entities/StaffPermissionSet" },
+      "description": "Granular permissions matrix per role or staff user."
     }
   }
 }

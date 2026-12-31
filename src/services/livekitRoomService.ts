@@ -1,4 +1,5 @@
 import {
+  AudioPresets,
   ConnectionState,
   DisconnectReason,
   LocalAudioTrack,
@@ -9,6 +10,7 @@ import {
   Room,
   RoomEvent,
   Track,
+  createLocalAudioTrack,
   getLogger,
 } from 'livekit-client';
 import { SoundboardFxId, renderSoundboardEffectToNodes } from './roomSoundboard';
@@ -18,31 +20,41 @@ let signalLoggingConfigured = false;
 function configureLiveKitSignalLogging() {
   if (signalLoggingConfigured) return;
   signalLoggingConfigured = true;
-  try {
-    const signalLogger = getLogger(LoggerNames.Signal);
-    const originalFactory = signalLogger.methodFactory;
-    signalLogger.methodFactory = (methodName, configLevel, loggerName) => {
-      const rawMethod = originalFactory(methodName, configLevel, loggerName);
-      if (methodName !== 'error') return rawMethod;
-      const warnMethod = originalFactory('warn', configLevel, loggerName);
-      return (...args: unknown[]) => {
-        const text = typeof args[0] === 'string' ? args[0] : '';
-        if (
-          text.includes('error reading from signal stream') ||
-          text.includes('websocket error') ||
-          text.includes('error sending signal message') ||
-          text.includes('cannot send signal request before connected')
-        ) {
-          warnMethod(...args);
-          return;
-        }
-        rawMethod(...args);
+  const downgradeLogger = (loggerName: LoggerNames, patterns: string[]) => {
+    try {
+      const logger = getLogger(loggerName);
+      const originalFactory = logger.methodFactory;
+      logger.methodFactory = (methodName, configLevel, name) => {
+        const rawMethod = originalFactory(methodName, configLevel, name);
+        if (methodName !== 'error') return rawMethod;
+        const warnMethod = originalFactory('warn', configLevel, name);
+        return (...args: unknown[]) => {
+          const text = typeof args[0] === 'string' ? args[0] : '';
+          if (patterns.some((p) => text.includes(p))) {
+            warnMethod(...args);
+            return;
+          }
+          rawMethod(...args);
+        };
       };
-    };
-    signalLogger.setLevel(signalLogger.getLevel());
-  } catch {
-    // Ignore logger setup failures
-  }
+      logger.setLevel(logger.getLevel());
+    } catch {
+      // Ignore logger setup failures
+    }
+  };
+
+  downgradeLogger(LoggerNames.Signal, [
+    'error reading from signal stream',
+    'websocket error',
+    'error sending signal message',
+    'cannot send signal request before connected',
+    'Received leave request while trying to (re)connect',
+  ]);
+  downgradeLogger(LoggerNames.Engine, [
+    'missing track resolver for',
+    'Received leave request while trying to (re)connect',
+  ]);
+  downgradeLogger(LoggerNames.Room, ['leaving the room after a full reconnect']);
 }
 
 configureLiveKitSignalLogging();
@@ -62,6 +74,8 @@ export interface LiveKitVoiceState {
   activeSpeakerIds: string[];
   micPublished: boolean;
   mediaBroadcastActive: boolean;
+  remoteMediaActive: boolean;
+  audioPlaybackBlocked: boolean;
 }
 
 export type RoomStageActivityPayload =
@@ -123,6 +137,13 @@ export type RoomLiveEvent =
       points: number;
       senderName: string;
       nonce: number;
+    }
+  | {
+      type: 'music_now_playing';
+      senderId: string;
+      senderName: string;
+      title: string;
+      playing: boolean;
     };
 
 interface TokenApiResponse {
@@ -134,8 +155,12 @@ interface TokenApiResponse {
 
 export class LiveKitVoiceController {
   private room: Room | null = null;
-  private audioElements = new Map<string, { participantId: string; el: HTMLAudioElement }>();
+  private audioElements = new Map<
+    string,
+    { participantId: string; trackName: string; el: HTMLAudioElement }
+  >();
   private speakerMuted = false;
+  private musicMutedByListener = false;
   private mutedUserIds = new Set<string>();
   private currentRoomId: string | null = null;
   private currentCanPublish = false;
@@ -145,7 +170,7 @@ export class LiveKitVoiceController {
   private connectSeq = 0;
   private reconnectTimer: number | null = null;
   private autoReconnectAttempts = 0;
-  private micSyncQueue: Promise<void> = Promise.resolve();
+  private trackOpQueue: Promise<void> = Promise.resolve();
   private lastConnectParams: {
     roomId: string;
     displayName: string;
@@ -154,6 +179,7 @@ export class LiveKitVoiceController {
   } | null = null;
   private onStateChange: (state: LiveKitVoiceState) => void;
   private onDataEvent?: (event: RoomLiveEvent) => void;
+  private onParticipantJoined?: () => void;
   private textEncoder = new TextEncoder();
   private textDecoder = new TextDecoder();
 
@@ -175,18 +201,26 @@ export class LiveKitVoiceController {
     activeSpeakerIds: [],
     micPublished: false,
     mediaBroadcastActive: false,
+    remoteMediaActive: false,
+    audioPlaybackBlocked: false,
   };
 
   constructor(
     onStateChange: (state: LiveKitVoiceState) => void,
-    onDataEvent?: (event: RoomLiveEvent) => void
+    onDataEvent?: (event: RoomLiveEvent) => void,
+    onParticipantJoined?: () => void
   ) {
     this.onStateChange = onStateChange;
     this.onDataEvent = onDataEvent;
+    this.onParticipantJoined = onParticipantJoined;
   }
 
   setOnDataEvent(cb?: (event: RoomLiveEvent) => void) {
     this.onDataEvent = cb;
+  }
+
+  setOnParticipantJoined(cb?: () => void) {
+    this.onParticipantJoined = cb;
   }
 
   async publishRoomEvent(event: RoomLiveEvent): Promise<boolean> {
@@ -212,13 +246,20 @@ export class LiveKitVoiceController {
   }
 
   private applyAudioMutes() {
-    this.audioElements.forEach(({ participantId, el }) => {
-      el.muted = this.speakerMuted || this.mutedUserIds.has(participantId);
+    this.audioElements.forEach(({ participantId, trackName, el }) => {
+      const isRoomMedia = trackName === 'room_media';
+      el.muted =
+        this.speakerMuted ||
+        (isRoomMedia ? this.musicMutedByListener : this.mutedUserIds.has(participantId));
     });
   }
 
   private updateRemoteAudioCount() {
-    this.emit({ remoteAudioCount: this.audioElements.size });
+    let remoteMediaActive = false;
+    this.audioElements.forEach(({ trackName }) => {
+      if (trackName === 'room_media') remoteMediaActive = true;
+    });
+    this.emit({ remoteAudioCount: this.audioElements.size, remoteMediaActive });
   }
 
   private attachAudioTrack(
@@ -230,17 +271,23 @@ export class LiveKitVoiceController {
     const key = `${participant.identity}:${publication.trackSid}`;
     if (this.audioElements.has(key)) return;
 
+    const trackName = publication.trackName || '';
+    const isRoomMedia = trackName === 'room_media';
     const el = track.attach() as HTMLAudioElement;
     el.autoplay = true;
     el.setAttribute('playsinline', 'true');
-    el.muted = this.speakerMuted || this.mutedUserIds.has(participant.identity);
+    el.muted =
+      this.speakerMuted ||
+      (isRoomMedia ? this.musicMutedByListener : this.mutedUserIds.has(participant.identity));
     el.style.display = 'none';
     document.body.appendChild(el);
 
-    this.audioElements.set(key, { participantId: participant.identity, el });
+    this.audioElements.set(key, { participantId: participant.identity, trackName, el });
     this.updateRemoteAudioCount();
     void el.play().catch(() => {
-      // Browser autoplay policy may wait for next user tap
+      if (!el.muted && !this.disposed) {
+        this.emit({ audioPlaybackBlocked: true });
+      }
     });
   }
 
@@ -295,28 +342,61 @@ export class LiveKitVoiceController {
     }
   }
 
+  private enqueueTrackOp<T>(task: () => Promise<T>): Promise<T> {
+    const queued = this.trackOpQueue.then(task, task);
+    this.trackOpQueue = queued.then(
+      () => undefined,
+      () => undefined
+    );
+    return queued;
+  }
+
   private async ensureMediaTrackPublished(): Promise<boolean> {
-    if (!this.room || this.room.state !== ConnectionState.Connected || !this.currentCanPublish) {
-      return false;
-    }
-    if (this.publishedMediaTrack) return true;
+    return this.enqueueTrackOp(async () => {
+      if (
+        this.disposed ||
+        !this.room ||
+        this.room.state !== ConnectionState.Connected ||
+        !this.currentCanPublish
+      ) {
+        return false;
+      }
+      if (this.publishedMediaTrack) return true;
 
-    const ctx = this.ensureAudioBus();
-    const rawTrack = this.mediaDest?.stream.getAudioTracks()[0];
-    if (!ctx || !rawTrack) return false;
+      // Avoid double-publishing if LiveKit already has an active room_media publication
+      const existingMediaPub = Array.from(
+        this.room.localParticipant.audioTrackPublications.values()
+      ).find((pub) => pub.trackName === 'room_media' && pub.track);
+      if (existingMediaPub?.track) {
+        this.publishedMediaTrack = existingMediaPub.track as LocalAudioTrack;
+        this.emit({ mediaBroadcastActive: true });
+        return true;
+      }
 
-    try {
-      const localAudio = new LocalAudioTrack(rawTrack, undefined, false);
-      await this.room.localParticipant.publishTrack(localAudio, {
-        name: 'room_media',
-        source: Track.Source.ScreenShareAudio,
-      });
-      this.publishedMediaTrack = localAudio;
-      this.emit({ mediaBroadcastActive: true });
-      return true;
-    } catch {
-      return false;
-    }
+      const ctx = this.ensureAudioBus();
+      const rawTrack = this.mediaDest?.stream.getAudioTracks()[0];
+      if (!ctx || !rawTrack || rawTrack.readyState !== 'live') return false;
+
+      const activeRoom = this.room;
+      try {
+        const localAudio = new LocalAudioTrack(rawTrack, undefined, false);
+        await activeRoom.localParticipant.publishTrack(localAudio, {
+          name: 'room_media',
+          source: Track.Source.ScreenShareAudio,
+          audioPreset: AudioPresets.musicHighQualityStereo,
+          dtx: false,
+          forceStereo: true,
+        });
+        if (this.disposed || this.room !== activeRoom) {
+          return false;
+        }
+        this.publishedMediaTrack = localAudio;
+        this.emit({ mediaBroadcastActive: true });
+        return true;
+      } catch {
+        return false;
+      }
+    });
   }
 
   private async unpublishMediaTrack(): Promise<void> {
@@ -324,16 +404,18 @@ export class LiveKitVoiceController {
       window.clearTimeout(this.mediaPublishIdleTimer);
       this.mediaPublishIdleTimer = null;
     }
-    const track = this.publishedMediaTrack;
-    this.publishedMediaTrack = null;
-    if (track && this.room && this.room.state === ConnectionState.Connected) {
-      try {
-        await this.room.localParticipant.unpublishTrack(track, false);
-      } catch {
-        // Ignore unpublish errors
+    return this.enqueueTrackOp(async () => {
+      const track = this.publishedMediaTrack;
+      this.publishedMediaTrack = null;
+      if (track && this.room && this.room.state === ConnectionState.Connected) {
+        try {
+          await this.room.localParticipant.unpublishTrack(track, false);
+        } catch {
+          // Ignore unpublish errors
+        }
       }
-    }
-    this.emit({ mediaBroadcastActive: false });
+      this.emit({ mediaBroadcastActive: false });
+    });
   }
 
   private scheduleMediaUnpublishIfIdle() {
@@ -345,22 +427,57 @@ export class LiveKitVoiceController {
       if (!this.musicPlayingNow) {
         void this.unpublishMediaTrack();
       }
-    }, 6000);
+    }, 10000);
   }
 
   attachMusicElement(audioEl: HTMLAudioElement): boolean {
-    if (this.attachedAudioEl === audioEl) return true;
+    if (this.attachedAudioEl === audioEl) {
+      this.ensureAudioBus();
+      return true;
+    }
     const ctx = this.ensureAudioBus();
     if (!ctx || !this.musicLocalGain || !this.musicPublishGain) return false;
     try {
       const source = ctx.createMediaElementSource(audioEl);
       source.connect(this.musicLocalGain);
       source.connect(this.musicPublishGain);
+      audioEl.volume = 1;
+      audioEl.muted = false;
       this.attachedAudioEl = audioEl;
       this.musicSourceNode = source;
       return true;
     } catch {
       return false;
+    }
+  }
+
+  prepareMusicBroadcast(audioEl?: HTMLAudioElement | null): boolean {
+    const ctx = this.ensureAudioBus();
+    if (!ctx) return false;
+    if (audioEl) {
+      return this.attachMusicElement(audioEl);
+    }
+    return true;
+  }
+
+  async unlockAudio(): Promise<void> {
+    this.ensureAudioBus();
+    if (this.room && this.room.state === ConnectionState.Connected) {
+      try {
+        await this.room.startAudio();
+      } catch {
+        // Ignore if still blocked
+      }
+    }
+    this.audioElements.forEach(({ el }) => {
+      if (el.paused && !el.muted) {
+        void el.play().catch(() => {});
+      }
+    });
+    if (!this.disposed) {
+      this.emit({
+        audioPlaybackBlocked: this.room ? !this.room.canPlaybackAudio : false,
+      });
     }
   }
 
@@ -473,11 +590,18 @@ export class LiveKitVoiceController {
         return;
       }
 
-      await this.disconnectInternal(false);
-      if (this.disposed || seq !== this.connectSeq) return;
-
+      const hadActiveRoom = Boolean(this.room);
       this.currentRoomId = roomId;
       this.currentCanPublish = canPublish;
+
+      await this.disconnectInternal(false, true);
+      if (this.disposed || seq !== this.connectSeq) return;
+
+      if (hadActiveRoom) {
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 180));
+        if (this.disposed || seq !== this.connectSeq) return;
+      }
+
       this.emit({
         status: 'connecting',
         errorMessage: null,
@@ -572,6 +696,16 @@ export class LiveKitVoiceController {
         this.detachAudioTrack(track, pub, participant);
       });
 
+      room.on(RoomEvent.ParticipantConnected, () => {
+        if (this.disposed || this.room !== room) return;
+        this.onParticipantJoined?.();
+      });
+
+      room.on(RoomEvent.AudioPlaybackStatusChanged, () => {
+        if (this.disposed || this.room !== room) return;
+        this.emit({ audioPlaybackBlocked: !room.canPlaybackAudio });
+      });
+
       room.on(RoomEvent.ActiveSpeakersChanged, (speakers) => {
         if (this.disposed || this.room !== room) return;
         this.emit({ activeSpeakerIds: speakers.map((s) => s.identity) });
@@ -595,9 +729,16 @@ export class LiveKitVoiceController {
         if (this.disposed || this.room !== room) return;
         if (connState === ConnectionState.Connected) {
           this.autoReconnectAttempts = 0;
-          this.emit({ status: 'connected', errorMessage: null });
+          this.emit({
+            status: 'connected',
+            errorMessage: null,
+            audioPlaybackBlocked: !room.canPlaybackAudio,
+          });
           if (this.currentCanPublish && !this.connectInFlight) {
             void this.setMicEnabled(this.desiredMicEnabled);
+            if (this.musicPlayingNow) {
+              void this.ensureMediaTrackPublished();
+            }
           }
         } else if (
           connState === ConnectionState.Reconnecting ||
@@ -631,6 +772,7 @@ export class LiveKitVoiceController {
             activeSpeakerIds: [],
             micPublished: false,
             mediaBroadcastActive: false,
+            remoteMediaActive: false,
           });
           this.clearReconnectTimer();
           this.reconnectTimer = window.setTimeout(() => {
@@ -648,6 +790,8 @@ export class LiveKitVoiceController {
           activeSpeakerIds: [],
           micPublished: false,
           mediaBroadcastActive: false,
+          remoteMediaActive: false,
+          audioPlaybackBlocked: false,
         });
       });
 
@@ -672,25 +816,62 @@ export class LiveKitVoiceController {
         });
 
         this.autoReconnectAttempts = 0;
-        this.emit({ status: 'connected', errorMessage: null });
+        this.emit({
+          status: 'connected',
+          errorMessage: null,
+          audioPlaybackBlocked: !room.canPlaybackAudio,
+        });
 
         if (canPublish) {
           await this.setMicEnabled(this.desiredMicEnabled);
+          if (this.musicPlayingNow) {
+            await this.ensureMediaTrackPublished();
+          }
         }
       } catch (err) {
-        if (this.disposed || seq !== this.connectSeq || this.room !== room) {
-          room.removeAllListeners();
-          await room.disconnect().catch(() => {});
+        room.removeAllListeners();
+        if (this.room === room) {
+          this.room = null;
+        }
+        await room.disconnect().catch(() => {});
+
+        if (this.disposed || seq !== this.connectSeq) {
           return;
         }
-        room.removeAllListeners();
-        this.room = null;
+
         const raw = err instanceof Error ? err.message : '';
         const lower = raw.toLowerCase();
+        const isLeaveRequest =
+          lower.includes('leave request') ||
+          (typeof (err as { reasonName?: unknown })?.reasonName === 'string' &&
+            (err as { reasonName?: string }).reasonName === 'LeaveRequest');
+
+        if (isLeaveRequest && this.autoReconnectAttempts < 2 && this.lastConnectParams) {
+          const attempt = this.autoReconnectAttempts;
+          this.autoReconnectAttempts += 1;
+          const retryParams = this.lastConnectParams;
+          this.emit({
+            status: 'reconnecting',
+            errorMessage: null,
+            micPublished: false,
+            mediaBroadcastActive: false,
+          });
+          this.clearReconnectTimer();
+          this.reconnectTimer = window.setTimeout(() => {
+            this.reconnectTimer = null;
+            if (!this.disposed) {
+              void this.connect(retryParams);
+            }
+          }, 700 * (attempt + 1));
+          return;
+        }
+
         const msg =
           lower.includes('401') || lower.includes('invalid token')
             ? 'مفتاح أو سر LiveKit (LIVEKIT_API_KEY / LIVEKIT_API_SECRET) غير متطابق مع رابط الخادم.'
-            : raw || 'فشل الاتصال بغرفة LiveKit الصوتية.';
+            : isLeaveRequest
+              ? 'انتهت جلسة الاتصال الصوتي المؤقتة، حاول الدخول مجدداً.'
+              : raw || 'فشل الاتصال بغرفة LiveKit الصوتية.';
         this.emit({
           status: 'error',
           errorMessage: msg,
@@ -723,12 +904,27 @@ export class LiveKitVoiceController {
     // If unconfigured, don't loop token fetches on mute toggles
     if (this.state.status === 'unconfigured') return;
 
+    const alreadyConnectingSame =
+      Boolean(this.connectInFlight) &&
+      this.currentRoomId === params.roomId &&
+      this.currentCanPublish === params.canPublish;
+
+    if (alreadyConnectingSame && this.connectInFlight) {
+      await this.connectInFlight;
+      if (!this.disposed && this.room && this.room.state === ConnectionState.Connected) {
+        await this.setMicEnabled(this.desiredMicEnabled);
+      }
+      return;
+    }
+
+    let connectedNow = false;
     if (
       !this.room ||
       this.room.state === ConnectionState.Disconnected ||
       this.currentRoomId !== params.roomId ||
       this.currentCanPublish !== params.canPublish
     ) {
+      connectedNow = true;
       await this.connect({
         roomId: params.roomId,
         displayName: params.displayName,
@@ -737,53 +933,104 @@ export class LiveKitVoiceController {
       });
     }
 
-    if (this.room && this.room.state === ConnectionState.Connected) {
+    if (!connectedNow && this.room && this.room.state === ConnectionState.Connected) {
       await this.setMicEnabled(this.desiredMicEnabled);
     }
   }
 
   async setMicEnabled(enabled: boolean): Promise<boolean> {
-    let outcome = false;
-    const task = async () => {
+    return this.enqueueTrackOp(async () => {
       if (this.disposed || !this.room || this.room.state !== ConnectionState.Connected) {
         this.emit({ micPublished: false });
-        outcome = false;
-        return;
+        return false;
       }
 
+      const activeRoom = this.room;
       const targetEnabled = Boolean(enabled && this.currentCanPublish);
-      const existingPub = this.room.localParticipant.getTrackPublication(Track.Source.Microphone);
+      const existingPub = activeRoom.localParticipant.getTrackPublication(Track.Source.Microphone);
+      const hasTrack = Boolean(existingPub?.track);
       const isCurrentlyActive = Boolean(existingPub && existingPub.track && !existingPub.isMuted);
 
       if (targetEnabled === isCurrentlyActive || (!targetEnabled && !existingPub)) {
         this.emit({ micPublished: isCurrentlyActive });
-        outcome = true;
-        return;
+        return true;
       }
 
       try {
-        await this.room.localParticipant.setMicrophoneEnabled(targetEnabled);
-        if (!this.disposed && this.room && this.room.state === ConnectionState.Connected) {
-          const updatedPub = this.room.localParticipant.getTrackPublication(Track.Source.Microphone);
+        if (!targetEnabled) {
+          if (existingPub && hasTrack && !existingPub.isMuted) {
+            await existingPub.mute();
+          }
+          if (!this.disposed && this.room === activeRoom && activeRoom.state === ConnectionState.Connected) {
+            this.emit({ micPublished: false });
+            return true;
+          }
+          return false;
+        }
+
+        if (existingPub && hasTrack) {
+          if (existingPub.isMuted) {
+            await existingPub.unmute();
+          }
+        } else {
+          const micTrack = await createLocalAudioTrack({
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          });
+          if (
+            this.disposed ||
+            this.room !== activeRoom ||
+            activeRoom.state !== ConnectionState.Connected ||
+            !this.currentCanPublish ||
+            !this.desiredMicEnabled
+          ) {
+            try {
+              micTrack.stop();
+            } catch {
+              // Ignore stop errors
+            }
+            this.emit({ micPublished: false });
+            return false;
+          }
+          try {
+            await activeRoom.localParticipant.publishTrack(micTrack, {
+              source: Track.Source.Microphone,
+            });
+          } catch (pubErr) {
+            try {
+              micTrack.stop();
+            } catch {
+              // Ignore stop errors
+            }
+            throw pubErr;
+          }
+        }
+
+        if (!this.disposed && this.room === activeRoom && activeRoom.state === ConnectionState.Connected) {
+          const updatedPub = activeRoom.localParticipant.getTrackPublication(Track.Source.Microphone);
           const nowPublished = Boolean(updatedPub && updatedPub.track && !updatedPub.isMuted);
           this.emit({ micPublished: nowPublished });
-          outcome = true;
+          return true;
         }
+        return false;
       } catch {
         this.emit({ micPublished: false });
-        outcome = false;
+        return false;
       }
-    };
-
-    const queued = this.micSyncQueue.then(task, task);
-    this.micSyncQueue = queued.catch(() => {});
-    await queued;
-    return outcome;
+    });
   }
 
-  updateOutputSettings(params: { speakerMuted: boolean; mutedUserIds: string[] }) {
+  updateOutputSettings(params: {
+    speakerMuted: boolean;
+    mutedUserIds: string[];
+    musicMutedByListener?: boolean;
+  }) {
     this.speakerMuted = params.speakerMuted;
     this.mutedUserIds = new Set(params.mutedUserIds);
+    if (typeof params.musicMutedByListener === 'boolean') {
+      this.musicMutedByListener = params.musicMutedByListener;
+    }
     this.applyAudioMutes();
   }
 
@@ -794,12 +1041,14 @@ export class LiveKitVoiceController {
     return track && track.readyState === 'live' ? track : null;
   }
 
-  private async disconnectInternal(emitIdle: boolean) {
+  private async disconnectInternal(emitIdle: boolean, preserveTargetMeta = false) {
     await this.unpublishMediaTrack();
     const prev = this.room;
     this.room = null;
-    this.currentRoomId = null;
-    this.currentCanPublish = false;
+    if (!preserveTargetMeta) {
+      this.currentRoomId = null;
+      this.currentCanPublish = false;
+    }
     this.clearAllAudioElements();
     if (prev) {
       prev.removeAllListeners();
@@ -816,6 +1065,8 @@ export class LiveKitVoiceController {
         activeSpeakerIds: [],
         micPublished: false,
         mediaBroadcastActive: false,
+        remoteMediaActive: false,
+        audioPlaybackBlocked: false,
       });
     }
   }
@@ -824,6 +1075,16 @@ export class LiveKitVoiceController {
     this.disposed = true;
     this.connectSeq += 1;
     this.clearReconnectTimer();
+    const activeBeforeAwait = this.room;
+    if (activeBeforeAwait) {
+      this.room = null;
+      activeBeforeAwait.removeAllListeners();
+      try {
+        await activeBeforeAwait.disconnect();
+      } catch {
+        // Ignore teardown disconnect errors
+      }
+    }
     if (this.connectInFlight) {
       try {
         await this.connectInFlight;
